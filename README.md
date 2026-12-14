@@ -1,185 +1,226 @@
 # NexPractice
 
-NexPractice is a PvP practice plugin for Paper servers. It includes queues, duels, parties, tournaments, custom kits, BedFight, and more. It's designed for server owners who want to run their own practice server and customize it to their liking.
+**NexPractice** is a PvP practice plugin for Paper and Purpur servers. Build your own competitive practice server with kit-based matchmaking, duels, parties, tournaments, custom kits, BedFight, individual kit ranks, cosmetics and much more.
 
-## Features
+Designed to give server owners control over their practice experience, with extensive configuration options and a fully integrated player interface.
 
-### ⚔️ PvP & Matchmaking
-- Kit-based queues for different playstyles
-- 1v1 duels and party fights
+## ⚔️ PvP & Matchmaking
+
+- Kit-based queues with multiple simultaneous matchmaking queues
+- 1v1 duels with configurable rounds, map selection and custom kits
 - Party FFA and Party Split
-- Configurable rounds and countdowns for solo queue matches
-- Spectator mode and match reports
-- Multiple arena instances for running matches at the same time
+- Custom kits available in duels and party matches
+- Configurable match countdowns and a maximum 10-minute match timer
+- Automatic draws when the match timer expires
+- Automatic re-queue when an opponent disconnects before a queue match starts
+- Spectator mode and detailed match reports
+- Multiple physical arena instances for running fights simultaneously
+- Matchmaking continues for available kits even when another kit has no free arena
 
-### 🗺️ Kits & Arenas
-- Create custom kits with your own icons
-- Edit kits and configure their gameplay rules
-- Support for different kits, including Sword, Mace, Crystal, and BedFight
+## 🗺️ Kits & Arenas
+
+- Create kits with custom names and icons
+- Configure individual gameplay rules for every kit
+- Customizable building, block breaking, hunger, regeneration, TNT and creeper mechanics
+- Destroy Map setting for controlling map block destruction
+- Multiple copies of the same arena with independent restoration
 - Automatic arena restoration after matches
-- Arena copies with independent spawn points and reservations
-- Per-kit rules for hunger, TNT, creeper ignition, and other mechanics
+- Arena selection for custom kits
+- Support for Sword, Mace, Crystal, BedFight and other PvP playstyles
 
-### 🛏️ BedFight
-- Bed-based respawning in solo queue matches
-- Bed destruction and void elimination
+## 🎒 Player Custom Kit Editor
+
+Players can create and manage their own custom kits without modifying the server's original kits.
+
+- 8 personal custom-kit slots
+- Copy an existing server kit or start from scratch
+- Complete inventory, armor and offhand editing
+- Dedicated Tools & Weapons, Armor, Utility, Food, Blocks, Arrows, Potions and Miscellaneous catalogs
+- Built-in enchantment editor supporting enchantments up to level 60
+- Custom kit names and icons
+- Custom gameplay flags and arena selection
+- Permission-based premium slots with configurable rank labels
+- Persistent custom kits saved separately for every player
+
+Custom kits can be used in direct duels, Party FFA and Party Split. BedFight custom kits are supported in Party Split.
+
+## 🛏️ BedFight
+
+- Bed-based respawning
+- Bed destruction and elimination mechanics
+- Void elimination
 - Custom fireball mechanics
-- Party Split support on BedFight-configured arenas
-- Dedicated BedFight scoreboards and team bed indicators
+- Configurable bed-defense block-breaking radius
+- Dedicated BedFight arenas and team indicators
+- Party Split BedFight support
 
-### 👥 Parties & Tournaments
+## 👥 Parties & Tournaments
+
 - Create parties and invite players
-- Manage party members, leaders, and invitations
-- Party chat and configurable party visibility
-- Party FFA and Party Split fights
+- Manage party members, leadership and invitations
+- Toggle party chat
+- Configurable party capacity
+- Party FFA and Party Split
 - Host 1v1 and 2v2 tournaments
-- Tournament brackets, teammate invitations, and rewards
+- Single-elimination tournament brackets
+- Teammate invitations and tournament rewards
 
-### 🏆 Ranks & Cosmetics
-- Independent rank progression for each kit
+## 🏆 Ranks, Statistics & Win Streaks
+
+- Independent rank progression for every kit
 - Unlock higher ranks by winning matches
+- Iron, Bronze, Silver, Gold, Platinum, Diamond, Master and Grandmaster divisions
+- Individual wins, losses, kills, deaths and KDR
+- Current Win Streak and Best Win Streak for every kit
+- Persistent statistics and streak records
+- Top Win Streaks displayed in queue kit information
+- Player leaderboards
+
+Queue Win Streaks are tracked separately from duels and party matches.
+
+## ✨ Cosmetics & Economy
+
 - Coins and cosmetic unlocks
-- Projectile trails, kill messages, kill effects, and armor trims
-- Player statistics and leaderboards
+- Custom kill messages
+- Kill effects
+- Projectile trails
+- Armor trims
+- Configurable cosmetic prices and descriptions
+- Special Golden Heads and Fireballs
 
-### ⚙️ Customization
-- Editable lobby, match, party, and BedFight scoreboards
-- Player preferences for sounds, visibility, invitations, and more
-- Customizable cosmetics and prices
+## ⚙️ Other Features
+
+- Native Minecraft Dialog interfaces (no client-side mods required)
+- Customizable lobby, queue, match, party and BedFight scoreboards
+- Player preferences and visibility settings
+- Player health indicators during matches
 - PlaceholderAPI support
-- YAML, MySQL, and MongoDB options for match statistics
-- Optional FancyHolograms integration for in-game leaderboards
+- Configurable match timer and gameplay rules
+- YAML, MySQL and MongoDB options for match statistics
+- Optional FancyHolograms integration for leaderboard holograms
+- Extensive configuration and administrative controls
 
-## Requirements
+## 🛠️ Admin Commands
 
-- Paper 1.21.11–26.3
-- Java 21 for Paper 1.21.11
-- Java 25 or newer for Paper 26.1+
-- PacketEvents 2.14.0 or newer, with support for your server version
-- PlaceholderAPI 2.12.3 or a compatible newer version
-- FastAsyncWorldEdit (FAWE), with support for your server version
+All administrative commands are unified under `/nx admin` and use one permission: `nxprac.admin`.
 
-FancyHolograms is optional and is only required for holographic leaderboards. Install a version compatible with your server.
-
-## Installation
-
-1. Download the NexPractice JAR.
-2. Install PacketEvents, PlaceholderAPI, and FastAsyncWorldEdit on your server.
-3. Place the NexPractice JAR in your server's `plugins` folder.
-4. Start the server and check the console for errors.
-5. Configure the plugin files in `plugins/NexPractice/`.
-
-Use `NexPractice-1.0.0.jar`, not the `-plain.jar` build.
-
-Back up your server and plugin data before updating.
-
-## Admin Commands
+The permission is granted to operators by default.
 
 ### Kits
-| Command | Description |
-|---|---|
-| `/vkitaddingmode` | Enter kit creation mode. |
-| `/vaddkit <name> <icon>` | Save a kit with an icon. |
-| `/vkitsettings <kit>` | Configure rules for a kit. |
+
+- `/nx admin kits create-mode` — Enter kit creation mode.
+- `/nx admin kits leave-create-mod` — Exit creation mode without saving and restore your previous inventory.
+- `/nx admin kits add <name> <icon>` — Save a kit with a chosen icon.
+- `/nx admin kits settings [kit]` — Configure kit gameplay rules.
+- `/nx admin kits rename <kit> <new display name>` — Change a kit's display name.
+- `/nx admin kits icon <kit> <material>` — Change a kit's icon.
 
 ### Arenas
-| Command | Description |
-|---|---|
-| `/varena create <name>` | Create an arena template. |
-| `/vsetarenaborder start <arena>` | Start selecting an arena region. |
-| `/vsetarenaborder done` | Save the selected region and its snapshot. |
-| `/varenamenu` | Manage arena copies, kit restrictions, and arena settings. |
-| `/varena enable <name>` | Enable an arena. |
-| `/varena disable <name>` | Disable an arena. |
-| `/varena list` | List configured arenas. |
-| `/vsetlobby` | Set the practice lobby spawn. |
 
-Configure both standard arena spawns before enabling an arena. Arena activation also requires a valid region, snapshot, and operational copies.
+- `/nx admin arenas create <name>` — Create an arena.
+- `/nx admin arenas border start [arena]` — Start selecting an arena region.
+- `/nx admin arenas border done` — Save the selected region and its snapshot.
+- `/nx admin arenas menu` — Manage arena instances, names, restrictions and settings.
+- `/nx admin arenas setspawn <name> <1|2>` — Set an arena spawn.
+- `/nx admin arenas enable <name>` — Enable an arena.
+- `/nx admin arenas disable <name>` — Disable an arena.
+- `/nx admin arenas list` — List configured arenas.
+- `/nx admin arenas partyffa <name>` — Enable Party FFA for an arena.
 
 ### BedFight
-| Command | Description |
-|---|---|
-| `/varena bedsetup <arena>` | Configure the two BedFight beds. |
-| `/varena bedsetvoid <arena>` | Select the BedFight void region. |
-| `/varena enablebedfight <arena>` | Enable BedFight for the arena. |
-| `/varena disable bedfight <arena>` | Disable BedFight without disabling the arena. |
 
-Configure the normal arena region and both standard spawns first. Run the bed setup command and place the tagged red beds in A-then-B order. Use the void selection axe to select both corners of the void region, then enable BedFight.
+- `/nx admin arenas bedfight setup <arena>` — Configure the two beds.
+- `/nx admin arenas bedfight setvoid <arena>` — Select the BedFight void region.
+- `/nx admin arenas bedfight enable <arena>` — Enable BedFight for an arena.
+- `/nx admin arenas bedfight disable <arena>` — Disable BedFight without disabling the arena.
+- `/nx admin arenas bedfight radius <0-32>` — Configure the bed-defense block-breaking radius.
 
-### Other Administration
-| Command | Description |
-|---|---|
-| `/vaddcoins <name> <amount>` | Add coins to a player. |
-| `/vgive <player> <fireball\|goldenhead> <amount>` | Give special Fireballs or Golden Heads. |
-| `/vscoreboard reload` | Reload scoreboard and supported configuration changes. |
-| `/vtournament cancel` | Cancel tournament registration. |
-| `/ranks` | Display rank tiers and win requirements. |
+### Other Admin Tools
 
-Most administrative commands require operator permissions by default.
+- `/nx admin lobby set` — Set the practice lobby spawn.
+- `/nx admin coins add <player> <amount>` — Add coins to a player.
+- `/nx admin items give <player> <fireball|goldenhead> <amount>` — Give special items.
+- `/nx admin scoreboard reload` — Reload scoreboard and related configuration.
+- `/nx admin reload` — Reload supported NexPractice configuration and settings.
+- `/nx admin tournament cancel` — Cancel tournament registration.
 
 ### Holographic Leaderboards
 
 Requires FancyHolograms.
 
-- `/vhg create leaderboards <wins|kills|kdr|rank>` — Create a leaderboard hologram.
-- `/vhg list` — List existing holograms.
-- `/vhg delete leaderboards <id>` — Delete a leaderboard.
-- `/vhg reload` — Refresh leaderboard displays.
+- `/nx admin holograms create leaderboard <wins|kills|kdr|rank>` — Create a leaderboard hologram.
+- `/nx admin holograms list` — List NexPractice holograms.
+- `/nx admin holograms delete <id>` — Delete a leaderboard hologram.
+- `/nx admin holograms reload` — Refresh leaderboard displays.
 
-## Player Commands
+Use `/nx admin help` for the in-game command reference.
+
+## 🎮 Player Commands
 
 | Command | Description |
-|---|---|
-| `/duel <player>` | Send a duel request. |
-| `/party` | View available party commands. |
-| `/party invite <name>` | Invite a player to your party. |
-| `/party kick <name>` | Remove a party member. |
-| `/party transfer <name>` | Transfer party leadership. |
+| --- | --- |
+| `/duel <player>` | Challenge another player. |
+| `/duel accept <request-id>` | Accept a duel request. |
+| `/duel deny <request-id>` | Decline a duel request. |
+| `/party` | View party commands. |
+| `/party invite <player>` | Invite a player to your party. |
+| `/party kick <player>` | Remove a party member. |
+| `/party transfer <player>` | Transfer party leadership. |
+| `/party chat` | Toggle party chat. |
 | `/party chat <message>` | Send a party message. |
 | `/party leave` | Leave your party. |
 | `/party disband` | Disband your party. |
-| `/msg <name> <message>` | Send a private message. |
-| `/r <message>` | Reply to the last player who messaged you. |
-| `/spec <player>` | Spectate an eligible live match. |
+| `/ranks` | View kit rank progression. |
+| `/spec <player>` | Spectate an eligible match. |
+| `/leave` | Leave a queue, match or tournament. |
+| `/vmatchview <token> <player-uuid>` | View a saved match inventory snapshot. |
+| `/msg <player> <message>` | Send a private message. |
+| `/r <message>` | Reply to a private message. |
+| `/vtournament <join|leave|accept|deny>` | Manage tournament registration and teammate invitations. |
 
-Party chat is also available through `/pc <message>`, `/p <message>`, and `@ <message>`.
+## 📦 Requirements
 
-## Configuration
+**Supported server software:**
 
-The main configuration file is `plugins/NexPractice/config.yml`.
+- Paper 1.21.11–26.3
+- Purpur 1.21.11–26.3
 
-- **Scoreboards:** Edit the layouts under `scoreboard`, including lobby, match, Party FFA, Party Split, and BedFight layouts.
-- **Cosmetics:** Customize names, descriptions, icons, prices, and supported cosmetic effects under `cosmetics`.
-- **Statistics storage:** Set `storage.backend` to `server`, `mysql`, or `mongodb`.
-- **Tournaments:** Configure registration, broadcasts, rewards, cooldowns, and other options under `tournaments`.
-- **Lobby clock:** Customize its timezone and display format under `lobby-clock`.
+**Java:**
 
-Use `/vscoreboard reload` to reload the scoreboard configuration.
+- Java 21 for 1.21.11 servers
+- Java 25 or newer for 26.1+ servers
 
-Player preferences, coins, cosmetics, kit profiles, arena data, and other plugin data are stored in their respective files under `plugins/NexPractice/`. The statistics backend setting applies specifically to per-kit match statistics, not every plugin subsystem.
+**Required plugins:**
 
-## Building from Source
+- PacketEvents 2.14.0 or newer, compatible with your server version
+- PlaceholderAPI 2.12.3 or compatible newer version
+- FastAsyncWorldEdit (FAWE)
 
-You need a compatible JDK and Gradle installed.
+**Optional:**
 
-Run the following command from the project root:
+- FancyHolograms — required only for holographic leaderboards.
 
-```bash
-gradle clean build
-```
+## 🔧 Installation
 
-The installable JAR is generated in `build/libs/`. Use the shaded `NexPractice-1.0.0.jar`, not the `-plain.jar` file.
+1. Download `NexPractice-1.1.0.jar`.
+2. Install the required dependencies.
+3. Place NexPractice and its dependencies in your server's `plugins` folder.
+4. Start your server.
+5. Configure `plugins/NexPractice/config.yml` to customize the plugin.
 
-## Compatibility
+Back up your existing NexPractice data before updating.
 
-NexPractice targets Paper 1.21.11 through 26.3. Use a compatible build of every required dependency for your server version. A successful build does not by itself guarantee runtime compatibility on every supported Paper release.
+## 📢 Support & Bug Reports
 
-## License
+NexPractice is actively developed and is still in beta, so bugs may occur.
 
-NexPractice is distributed under the MIT License. See the `LICENSE` file for the full terms.
+When reporting a bug, please include:
 
-## Support
+- Your server software and exact version (Paper or Purpur).
+- Your Java version.
+- The relevant console errors.
+- Steps to reproduce the issue.
 
-NexPractice is currently in beta, so bugs are possible. When reporting an issue, include your Paper version, relevant console logs, and steps to reproduce the problem.
+Bug reports and suggestions are always appreciated!
 
-Thanks for checking out NexPractice!
+**Current Version: 1.1.0**
