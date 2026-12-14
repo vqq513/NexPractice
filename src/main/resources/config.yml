@@ -1,4 +1,27 @@
-# Player match statistics persistence. This controls wins/losses/kills/deaths and the per-kit rank derived from wins.
+
+# Per-player custom kits shown in the Kit Editor. Slots 1-4 are available to everyone.
+# Slots 5-8 each have an independently configurable display rank and permission.
+custom-kits:
+  slots:
+    5:
+      required-rank: '&6Gold III'
+      permission: 'nxprac.customkit.slot5'
+    6:
+      required-rank: '&bPlatinum III'
+      permission: 'nxprac.customkit.slot6'
+    7:
+      required-rank: '&9Diamond III'
+      permission: 'nxprac.customkit.slot7'
+    8:
+      required-rank: '&dMaster III'
+      permission: 'nxprac.customkit.slot8'
+
+# Maximum total duration of every active match, including queue matches, direct duels, party matches and tournaments.
+# The value is in seconds and is capped at 600 seconds (10 minutes). Every match that reaches this limit
+# ends as a draw: no player or team receives a win or loss, including duels and party matches.
+match-time-limit-seconds: 600
+
+# Player statistics persistence. This controls wins/losses/kills/deaths, per-kit ranks, and queue-only current/best win streaks.
 # Other plugin data (coins, cosmetics, kit profiles, arena definitions, and player preferences) stays in its existing YAML file.
 # First switch from server to MySQL/MongoDB automatically imports leaderboards.yml only when the selected database is empty.
 storage:
@@ -24,7 +47,7 @@ lobby-clock:
   # Java DateTimeFormatter pattern. Default renders as Oct 22, 21:16 (no GMT suffix).
   format: 'MMM dd, HH:mm'
 
-# Optional FancyHolograms-backed per-kit leaderboards. Install FancyHolograms to enable /vhg.
+# Optional FancyHolograms-backed per-kit leaderboards. Install FancyHolograms to enable /nx admin holograms.
 # Each leaderboard is one multi-line text hologram. FancyHolograms CENTER billboarding makes the
 # complete text face each viewer client-side; NexPractice does not rotate/move display parts on player movement.
 # Left/right-click anywhere on the display opens a period picker because FancyHolograms text itself
@@ -60,6 +83,12 @@ queue-item-slot: 0
 queue-item-name: '&bQueues&8(&7Right Click&8)'
 queue-item-attack-speed: 20.0
 
+# Bedfight block-breaking exception. When a kit has Destroy / Break blocks enabled,
+# map blocks may also be broken within this horizontal radius around either configured bed,
+# from the bed's block height upward by the same number of blocks. Blocks below bed height stay protected.
+bedfight:
+  block-break-radius: 4
+
 # Settings for special NexPractice items. Golden Head is a custom-textured PLAYER_HEAD.
 # Special fireballs break at most a 3-wide by 2-high panel on the impact plane. When a kit
 # has Destroy / Break blocks disabled, fireballs may remove only blocks placed during that match.
@@ -73,7 +102,7 @@ special-items:
 # Dialogs are the native, server-sent Minecraft GUI available in Java 1.21.6+.
 # A fully transparent custom background is not supported by the vanilla Dialog API.
 
-# The /vsetlobby command saves lobby-spawn.* here. Until it is set,
+# The /nx admin lobby set command saves lobby-spawn.* here. Until it is set,
 # players return to their pre-match location / world spawn fallback.
 
 # Configurable messages sent when the match is found.
@@ -107,7 +136,8 @@ match-info:
 # %vprac_opponent%, %vprac_match_time%, %vprac_match_kills%, %vprac_round_score%, %vprac_opponent_round_score%, %vprac_wins%, %vprac_losses%, %vprac_kdr%.
 # Full reference: NexPractice-Server/SCOREBOARD_PLACEHOLDERS.md in the source ZIP.
 # Minecraft sidebar scoreboards support up to 15 lines per layout.
-# /vscoreboard reload applies config changes without restarting the server.
+# Native solo-fight score-line object tokens: %vprac_player_head% and %vprac_opponent_head% render player skins.
+# /nx admin scoreboard reload applies config changes without restarting the server.
 scoreboard:
   enabled: true
   # How often to refresh placeholder values. 20 ticks = 1 second. Allowed range: 1-1200 ticks.
@@ -134,7 +164,7 @@ scoreboard:
     lines:
     - '&cFight'
     - ''
-    - '🛈 &fScore: &c%vprac_round_score%&7 - &c%vprac_opponent_round_score%'
+    - '&7ⓘ %vprac_player_head% &b%vprac_round_score% &7- %vprac_opponent_head% &c%vprac_opponent_round_score%'
     - ''
     - '&fOpponent: &b%vprac_opponent%'
     - '&fYour Ping: %player_ping_color%%player_ping%ms'
@@ -151,7 +181,7 @@ scoreboard:
     - ''
     - '&fOpponent: &b%vprac_opponent%'
     - ''
-    - '&fⓘ Score: &b%vprac_round_score% &8- &c%vprac_opponent_round_score%'
+    - '&7ⓘ %vprac_player_head% &b%vprac_round_score% &7- %vprac_opponent_head% &c%vprac_opponent_round_score%'
     - ''
     - '&fYour Ping: %player_ping_color%%player_ping%ms'
     - '&fTheir Ping: %vprac_opponent_ping%'
@@ -240,7 +270,7 @@ scoreboard:
     good: '&a'
     medium: '&e'
     high: '&c'
-# Cosmetic options and behavior are editable here. Changes apply after /vscoreboard reload.
+# Cosmetic options and behavior are editable here. Changes apply after /nx admin scoreboard reload.
 # Player selections are stored separately in plugins/NexPractice/cosmetics.yml.
 # Per-kit gameplay rule toggles, including unlimited-hunger, are stored in plugins/NexPractice/kit-rules.yml.
 # When unlimited-hunger is false, vanilla hunger runs on Easy/Normal/Hard and drains through exhaustion (sprinting, jumping, combat movement), not while idle. Peaceful worlds disable vanilla hunger drain, so NexPractice uses an exhaustion fallback for normal-hunger kits without changing the world difficulty.
@@ -252,7 +282,7 @@ scoreboard:
 # extra is particle-specific speed/extra data. secondary-particle adds a second burst (blank disables it) with its own count/spread/extra.
 # Kill messages: name and description control the menu item; template is the actual broadcast and uses {killer}/{victim}.
 # Armor trims: pattern selects the trim shape; trim-material selects its accent material on all 4 armor pieces.
-# Valid vanilla trim-material values on Paper 1.21.11: AMETHYST, COPPER, DIAMOND, EMERALD, GOLD, IRON, LAPIS,
+# Valid vanilla trim-material values on Paper/Purpur 1.21.11: AMETHYST, COPPER, DIAMOND, EMERALD, GOLD, IRON, LAPIS,
 # NETHERITE, QUARTZ, REDSTONE, RESIN. Valid pattern keys are the pattern names used by the entries below.
 # For all cosmetics, enabled hides/shows the option; name, description, and icon control its menu entry.
 cosmetics:
@@ -828,7 +858,7 @@ tournaments:
     not-in-tournament: '&cYou are not in a tournament.'
     team-left: '&cYour team left the tournament because your teammate left.'
     team-disconnected: '&cYour team will forfeit this tournament match because your teammate disconnected.'
-    usage: '&cUsage: /vtournament <join|leave|accept|deny|cancel>'
+    usage: '&cUsage: /vtournament <join|leave|accept|deny>'
     cancel-no-permission: '&cYou do not have permission to cancel a tournament.'
     no-active-tournament: '&cThere is no active tournament.'
     cancel-registration-only: '&cA tournament can only be cancelled during registration.'
@@ -920,3 +950,49 @@ settings:
   fly-label: '&bFly&7: {status}'
   fly-enabled: '&aON'
   fly-disabled: '&cOFF'
+
+# Queue dialog pagination. Six kits are displayed per page; up to 25 pages (150 kits) are shown.
+# Change each list entry to customize the clickable page text. Entries are ordered: first entry = Page 1.
+# Legacy color codes such as &b, &a, &6 and &f are supported. Missing/blank entries use "&bPage <number>".
+queue-menu:
+  page-names:
+    - '&bPage 1'
+    - '&bPage 2'
+    - '&bPage 3'
+    - '&bPage 4'
+    - '&bPage 5'
+    - '&bPage 6'
+    - '&bPage 7'
+    - '&bPage 8'
+    - '&bPage 9'
+    - '&bPage 10'
+    - '&bPage 11'
+    - '&bPage 12'
+    - '&bPage 13'
+    - '&bPage 14'
+    - '&bPage 15'
+    - '&bPage 16'
+    - '&bPage 17'
+    - '&bPage 18'
+    - '&bPage 19'
+    - '&bPage 20'
+    - '&bPage 21'
+    - '&bPage 22'
+    - '&bPage 23'
+    - '&bPage 24'
+    - '&bPage 25'
+  # Hover text shown when a player points at a kit in the Queues dialog.
+  # Existing configs using Killstreak labels/placeholders are migrated to Win Streak names on startup/reload.
+  # Placeholders: %kitname_playing%, %player_name%, %kitname_bestwinstreak%,
+  # %player_kitname_winstreak%, %queue_action%, %kitname%.
+  # Lines containing %player_name% and %kitname_bestwinstreak% are populated from the matching top-streak row (1-3).
+  kit-hover-lines:
+    - '&bPlaying: &f%kitname_playing%'
+    - ''
+    - '&b&lBest Win Streaks:'
+    - '&b1. &7%player_name% &b- %kitname_bestwinstreak%'
+    - '&b2. &7%player_name% &b- %kitname_bestwinstreak%'
+    - '&b3. &7%player_name% &b- %kitname_bestwinstreak%'
+    - '&b&lYour Win Streak&b: &f%player_kitname_winstreak%'
+    - ''
+    - '&bClick to %queue_action% this queue'

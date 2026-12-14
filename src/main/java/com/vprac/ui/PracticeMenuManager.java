@@ -5,6 +5,8 @@ import com.vprac.kit.KitManager;
 import com.vprac.leaderboard.LeaderboardManager;
 import com.vprac.leaderboard.KitRankProgression;
 import com.vprac.util.Texts;
+import com.vprac.util.ItemTooltips;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.Sound;
@@ -28,6 +30,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -84,6 +87,13 @@ public final class PracticeMenuManager implements Listener {
         String requiredRank = plugin.getConfig().getString("tournaments.required-rank", "Your Rank");
         tournamentLore.replaceAll(line -> line.replace("{required_rank}", requiredRank));
         inventory.setItem(31, menuItem(Material.NETHER_STAR, plugin.getConfig().getString("tournaments.host-item.name", "&6Host a Tournament"), tournamentLore));
+        ItemStack customKits = menuItem(Material.COMPASS, "&6Custom Kits", List.of("&7Create and manage your personal custom kits."));
+        ItemMeta customKitsMeta = customKits.getItemMeta();
+        customKitsMeta.displayName(Component.text("Custom Kits", net.kyori.adventure.text.format.NamedTextColor.GOLD)
+                .decorate(net.kyori.adventure.text.format.TextDecoration.BOLD)
+                .decoration(net.kyori.adventure.text.format.TextDecoration.ITALIC, net.kyori.adventure.text.format.TextDecoration.State.FALSE));
+        customKits.setItemMeta(customKitsMeta);
+        inventory.setItem(33, customKits);
         player.openInventory(inventory);
     }
 
@@ -113,6 +123,12 @@ public final class PracticeMenuManager implements Listener {
                     )));
             holder.mapKitSlot(slot, kitId);
         }
+        ItemStack customKits = menuItem(Material.COMPASS, "&6Custom Kits", List.of("&7Create and manage your personal custom kits."));
+        ItemMeta customKitsMeta = customKits.getItemMeta();
+        customKitsMeta.displayName(Component.text("Custom Kits", net.kyori.adventure.text.format.NamedTextColor.GOLD)
+                .decorate(net.kyori.adventure.text.format.TextDecoration.BOLD));
+        customKits.setItemMeta(customKitsMeta);
+        inventory.setItem(48, customKits);
         if (page > 0) inventory.setItem(45, menuItem(Material.ARROW, "&ePrevious Page", List.of()));
         inventory.setItem(49, menuItem(Material.PAPER, "&7Page &f" + (page + 1) + "&7/&f" + pageCount, List.of()));
         if (page + 1 < pageCount) inventory.setItem(51, menuItem(Material.ARROW, "&eNext Page", List.of()));
@@ -170,12 +186,20 @@ public final class PracticeMenuManager implements Listener {
             int slot = index - start;
             LeaderboardManager.KitStats stats = plugin.getLeaderboardManager()
                     .getPlayerKitStats(player.getUniqueId(), kitId);
+            String rank = plugin.getPlayerPreferencesManager() == null
+                    ? Optional.ofNullable(KitRankProgression.currentLevel(stats.wins()))
+                        .map(KitRankProgression.RankLevel::displayName).orElse("Unranked")
+                    : plugin.getPlayerPreferencesManager().visibleRank(player.getUniqueId(), stats.wins());
             List<String> lore = List.of(
                     "&r",
                     "&eWins: &f" + stats.wins(),
                     "&eLosses: &f" + stats.losses(),
-                    "&r",
-                    "&eKDR: &f" + KDR_FORMAT.format(stats.kdr())
+                    "&eKills: &f" + stats.kills(),
+                    "&eDeaths: &f" + stats.deaths(),
+                    "&eKDR: &f" + KDR_FORMAT.format(stats.kdr()),
+                    "&eRank: &f" + rank,
+                    "&eBest Win Streak: &f" + stats.bestKillstreak(),
+                    "&eWin Streak: &f" + stats.currentKillstreak()
             );
             inventory.setItem(slot, menuItem(plugin.getKitManager().getIconMaterial(kitId),
                     "&e" + plugin.getKitManager().getDisplayName(kitId), lore));
@@ -339,8 +363,10 @@ public final class PracticeMenuManager implements Listener {
                 else if (slot == 15) openRanks(player, 0);
                 else if (slot == 29 && plugin.getCosmeticsManager() != null) plugin.getCosmeticsManager().openMenu(player);
                 else if (slot == 31 && plugin.getTournamentManager() != null) plugin.getTournamentManager().openHostDialog(player);
+                else if (slot == 33 && plugin.getCustomKitManager() != null) plugin.getCustomKitManager().openHome(player);
             }
             case KIT_LIST -> {
+                if (slot == 48 && plugin.getCustomKitManager() != null) { plugin.getCustomKitManager().openHome(player); return; }
                 if (slot == 53) { openPracticeMenu(player); return; }
                 if (slot == 45 && holder.page() > 0) { openKitList(player, holder.page() - 1); return; }
                 if (slot == 51) { openKitList(player, holder.page() + 1); return; }
@@ -482,7 +508,7 @@ public final class PracticeMenuManager implements Listener {
             meta.lore(lines);
         }
         item.setItemMeta(meta);
-        return item;
+        return ItemTooltips.hideWeaponAttributes(item);
     }
 
     private static final class EditSession {

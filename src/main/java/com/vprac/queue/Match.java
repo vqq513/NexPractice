@@ -1,6 +1,7 @@
 package com.vprac.queue;
 
 import com.vprac.arena.ArenaData;
+import com.vprac.kit.KitData;
 import java.util.UUID;
 import java.util.HashMap;
 import java.util.Map;
@@ -10,6 +11,9 @@ public final class Match {
     private final UUID second;
     private final String kitId;
     private final ArenaData arena;
+    private KitData customKit;
+    private String customKitName;
+    private com.vprac.kit.CustomKitManager.CustomKitRules customKitRules;
     private boolean finishing;
     private boolean countdown;
     /** True only after both participants have been teleported to their arena spawns. */
@@ -24,6 +28,8 @@ public final class Match {
     private boolean bedfight;
     /** False for direct duels and tournament bouts; only ordinary queue matches contribute persistent stats. */
     private boolean statsTracked = true;
+    /** True only for public /duel matches; tournament bouts also disable persistent statistics. */
+    private boolean directDuel;
     private boolean firstBedIntact = true;
     private boolean secondBedIntact = true;
 
@@ -38,6 +44,14 @@ public final class Match {
     public UUID second() { return second; }
     public String kitId() { return kitId; }
     public ArenaData arena() { return arena; }
+    public KitData customKit() { return customKit == null ? null : new KitData(customKit.id(), customKit.contents(), customKit.armor(), customKit.offhand(), customKit.icon()); }
+    public String customKitName() { return customKitName; }
+    public com.vprac.kit.CustomKitManager.CustomKitRules customKitRules() { return customKitRules; }
+    public void setCustomKitRules(com.vprac.kit.CustomKitManager.CustomKitRules rules) { this.customKitRules = rules; }
+    public void setCustomKit(KitData kit, String name) {
+        this.customKit = kit == null ? null : new KitData(kit.id(), kit.contents(), kit.armor(), kit.offhand(), kit.icon());
+        this.customKitName = name;
+    }
     public boolean finishing() { return finishing; }
     public void setFinishing(boolean finishing) { this.finishing = finishing; }
     public boolean countdown() { return countdown; }
@@ -47,11 +61,11 @@ public final class Match {
     public boolean arenaTeleportInProgress() { return arenaTeleportInProgress; }
     public void setArenaTeleportInProgress(boolean inProgress) { this.arenaTeleportInProgress = inProgress; }
     public long startedAtMillis() { return startedAtMillis; }
-    public void setStartedAtMillis(long startedAtMillis) { this.startedAtMillis = startedAtMillis; }
+    public void setStartedAtMillis(long startedAtMillis) { if (this.startedAtMillis == 0L && startedAtMillis > 0L) this.startedAtMillis = startedAtMillis; }
     public int kills(UUID player) { return matchKills.getOrDefault(player, 0); }
     public void recordKill(UUID player) { if (player != null) matchKills.merge(player, 1, Integer::sum); }
     public int roundsToWin() { return roundsToWin; }
-    public void setRoundsToWin(int rounds) { roundsToWin = Math.max(1, Math.min(10, rounds)); }
+    public void setRoundsToWin(int rounds) { roundsToWin = Math.max(1, Math.min(25, rounds)); }
     public int roundWins(UUID player) { return roundWins.getOrDefault(player, 0); }
     public int recordRoundWin(UUID player) { if (player != null) return roundWins.merge(player, 1, Integer::sum); return 0; }
     public boolean roundTransitioning() { return roundTransitioning; }
@@ -59,6 +73,8 @@ public final class Match {
     public boolean bedfight() { return bedfight; }
     public boolean statsTracked() { return statsTracked; }
     public void setStatsTracked(boolean statsTracked) { this.statsTracked = statsTracked; }
+    public boolean directDuel() { return directDuel; }
+    public void setDirectDuel(boolean directDuel) { this.directDuel = directDuel; }
     public void setBedfight(boolean value) { bedfight = value; }
     public boolean bedIntact(UUID owner) {
         if (!bedfight || owner == null) return false;

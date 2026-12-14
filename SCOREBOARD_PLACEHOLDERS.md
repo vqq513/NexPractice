@@ -2,7 +2,7 @@
 
 VPRAC's sidebar is configurable in `plugins/VPRAC/config.yml` under `scoreboard:`. Change the `title` and the ordered `lines` list under `lobby` or `match`. Use Minecraft legacy color codes such as `&b`, `&e`, and `&m`; ordinary scoreboard text is kept non-bold for a consistent compact layout, while the default lobby clock glyph retains the requested bold style. Use `''` for an empty line. A sidebar can display at most 15 lines.
 
-After editing, run `/vscoreboard reload` (permission: `vprac.admin.scoreboard`) to reload and apply the configuration without restarting the server.
+After editing, run `/nx admin scoreboard reload` (permission: `nxprac.admin`) to reload and apply the configuration without restarting the server.
 
 ## Core placeholders
 
@@ -147,3 +147,27 @@ Coins are persisted in `plugins/VPRAC/coins.yml`, cosmetic prices are configurab
 ## Multi-round queue scoreboard
 
 When a solo queue match uses a kit configured with more than one round win, VPRAC automatically uses `scoreboard.match-multiround`. Edit its title and lines in `config.yml`; its default layout shows the opponent, round score (your score in blue and opponent score in red), both pings, and `Server.ip`. Set `scoreboard.match-multiround.enabled: false` to fall back to the normal match layout. Direct duels, tournament bouts, Bedfight, and party fights do not use this layout.
+
+
+## Native player-head score components
+
+The default solo-fight score line uses two native Minecraft player object components:
+
+- `%vprac_player_head%` — the player represented by the viewer-side score (or the followed match participant while spectating).
+- `%vprac_opponent_head%` — the opposing player's head.
+
+These tokens render actual player skin faces through the Adventure FastBoard implementation and require a client version that supports player object text components (Minecraft 1.21.9+). They are intended for match and multi-round match score lines; they are not ordinary string placeholders and must be kept as tokens if the configured line is edited.
+
+
+## Queue kit hover placeholders
+
+The `queue-menu.kit-hover-lines` configuration supports these queue-dialog hover tokens:
+
+- `%kitname_playing%` — players currently fighting in this kit.
+- `%player_name%` — the name associated with the matching top best-win-streak entry (for ranked rows).
+- `%kitname_bestwinstreak%` — that entry's best Win Streak.
+- `%player_kitname_winstreak%` — the viewing player's current Win Streak for this kit.
+- `%queue_action%` — `join` or `leave`.
+- `%kitname%` — the kit display name.
+
+The previous `%kitname_bestkillstreak%` and `%player_kitname_currentstreak%` names remain accepted for existing configs, but new configs should use the Win Streak names.

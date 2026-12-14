@@ -2,7 +2,10 @@ package com.vprac.party;
 
 import com.vprac.VpracPlugin;
 import com.vprac.queue.PartyMatchManager;
+import com.vprac.kit.CustomKitManager;
+import com.vprac.kit.KitRulesManager;
 import com.vprac.util.Texts;
+import com.vprac.util.ItemTooltips;
 import io.papermc.paper.dialog.Dialog;
 import io.papermc.paper.registry.data.dialog.ActionButton;
 import io.papermc.paper.registry.data.dialog.DialogBase;
@@ -19,6 +22,9 @@ import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
+import org.bukkit.Sound;
 import org.bukkit.entity.Player;
 import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
@@ -76,6 +82,7 @@ public final class PartyManager {
         parties.put(party.id(), party);
         partyByMember.put(uuid, party);
         plugin.removeQueueItem(leader);
+        playPartySound(leader, "item.goat_horn.sound.1", 1.0f);
         return party;
     }
 
@@ -410,6 +417,25 @@ public final class PartyManager {
         if (action.equals("disband")) { disbandParty(player); return true; }
         if (action.equals("fight/ffa")) { openFightKitDialog(player, PartyMatchManager.Mode.FFA); return true; }
         if (action.equals("fight/split")) { openFightKitDialog(player, PartyMatchManager.Mode.SPLIT); return true; }
+        if (action.startsWith("fight-custom/")) {
+            String modeName = action.substring("fight-custom/".length());
+            PartyMatchManager.Mode mode = modeName.equalsIgnoreCase("ffa") ? PartyMatchManager.Mode.FFA
+                    : modeName.equalsIgnoreCase("split") ? PartyMatchManager.Mode.SPLIT : null;
+            if (mode != null) openCustomKitFightDialog(player, mode);
+            return true;
+        }
+        if (action.startsWith("fight-custom-select/")) {
+            String[] parts = action.split("/", -1);
+            if (parts.length == 3) {
+                PartyMatchManager.Mode mode = parts[1].equalsIgnoreCase("ffa") ? PartyMatchManager.Mode.FFA
+                        : parts[1].equalsIgnoreCase("split") ? PartyMatchManager.Mode.SPLIT : null;
+                try {
+                    int slot = Integer.parseInt(parts[2]);
+                    if (mode != null && slot >= 1 && slot <= 8) startCustomKitPartyFight(player, mode, slot);
+                } catch (NumberFormatException ignored) { }
+            }
+            return true;
+        }
         if (action.equals("max-players/save")) {
             Party party = getParty(player.getUniqueId());
             if (!requireLeader(player, party)) return true;
@@ -480,7 +506,7 @@ public final class PartyManager {
             Component row = Component.text(displayName, NamedTextColor.AQUA)
                     .clickEvent(custom("party/fight-select/" + (mode == PartyMatchManager.Mode.FFA ? "ffa" : "split") + "/" + kitId))
                     .hoverEvent(HoverEvent.showText(Component.text("Start " + (mode == PartyMatchManager.Mode.FFA ? "FFA" : "Split") + " with " + displayName, NamedTextColor.GRAY)));
-            body.add(DialogBody.item(new org.bukkit.inventory.ItemStack(plugin.getKitManager().getIconMaterial(kitId)),
+            body.add(DialogBody.item(ItemTooltips.hideWeaponAttributes(new org.bukkit.inventory.ItemStack(plugin.getKitManager().getIconMaterial(kitId))),
                     DialogBody.plainMessage(row, 330), true, true, 24, 24));
             visibleKitCount++;
         }
@@ -490,8 +516,56 @@ public final class PartyManager {
                             ? "No eligible non-Bedfight kits are configured for Party FFA."
                             : "No kits are configured for Party Split.", NamedTextColor.RED), 360));
         }
+        String modeKey = mode == PartyMatchManager.Mode.FFA ? "ffa" : "split";
         showDialog(player, mode == PartyMatchManager.Mode.FFA ? "Party FFA Kit" : "Party Split Kit", body,
-                List.of(button("Back to Party", "party/menu")), closeButton("Close", "party/close"), 1, List.of());
+                List.of(button("Custom Kits", "party/fight-custom/" + modeKey),
+                        button("Back to Party", "party/menu")), closeButton("Close", "party/close"), 1, List.of());
+    }
+
+    private void openCustomKitFightDialog(Player player, PartyMatchManager.Mode mode) {
+        Party party = getParty(player.getUniqueId());
+        if (!requireLeader(player, party)) return;
+        String modeKey = mode == PartyMatchManager.Mode.FFA ? "ffa" : "split";
+        List<CustomKitManager.SavedCustomKit> savedKits = plugin.getCustomKitManager().getAvailableSavedKits(player);
+        List<DialogBody> body = new ArrayList<>();
+        body.add(DialogBody.plainMessage(Component.text("Choose a saved custom kit for your party's "
+                + (mode == PartyMatchManager.Mode.FFA ? "FFA" : "Split") + " fight.", NamedTextColor.GRAY), 360));
+        int shown = 0;
+        for (CustomKitManager.SavedCustomKit saved : savedKits) {
+            if (mode == PartyMatchManager.Mode.FFA && saved.rules().isEnabled(KitRulesManager.Rule.BEDFIGHT)) continue;
+            Component name = Component.text(saved.name(), NamedTextColor.AQUA)
+                    .clickEvent(custom("party/fight-custom-select/" + modeKey + "/" + saved.slot()))
+                    .hoverEvent(HoverEvent.showText(Component.text("Use this custom kit for the party fight.", NamedTextColor.GRAY)));
+            body.add(DialogBody.item(ItemTooltips.hideWeaponAttributes(saved.icon()),
+                    DialogBody.plainMessage(name, 330), true, true, 24, 24));
+            shown++;
+        }
+        if (shown == 0) {
+            body.add(DialogBody.plainMessage(Component.text(mode == PartyMatchManager.Mode.FFA
+                    ? "No saved custom kits are eligible for Party FFA. BedFight custom kits require Party Split."
+                    : "You have no saved custom kits available. Create one in Kit Editor first.", NamedTextColor.YELLOW), 360));
+        }
+        showDialog(player, mode == PartyMatchManager.Mode.FFA ? "Party FFA Custom Kits" : "Party Split Custom Kits", body,
+                List.of(button("Back to Kits", "party/fight/" + modeKey), button("Back to Party", "party/menu")),
+                closeButton("Close", "party/close"), 1, List.of());
+    }
+
+    private void startCustomKitPartyFight(Player player, PartyMatchManager.Mode mode, int slot) {
+        Party party = getParty(player.getUniqueId());
+        if (!requireLeader(player, party)) return;
+        CustomKitManager.SavedCustomKit selected = plugin.getCustomKitManager().getAvailableSavedKits(player).stream()
+                .filter(saved -> saved.slot() == slot).findFirst().orElse(null);
+        if (selected == null) {
+            Texts.send(player, "That custom kit is no longer available or you no longer have permission to use it.");
+            openCustomKitFightDialog(player, mode);
+            return;
+        }
+        if (mode == PartyMatchManager.Mode.FFA && selected.rules().isEnabled(KitRulesManager.Rule.BEDFIGHT)) {
+            Texts.send(player, "BedFight custom kits can only be used in Party Split.");
+            openCustomKitFightDialog(player, mode);
+            return;
+        }
+        plugin.getPartyMatchManager().startCustomKitPartyFight(player, party, mode, selected);
     }
 
     private void startPartyFight(Player player, PartyMatchManager.Mode mode, String kitId) {
@@ -795,9 +869,11 @@ public final class PartyManager {
         }
 
         List<UUID> members = new ArrayList<>(party.members());
+        playPartySound(actor, "block.anvil.destroy", 2.0f);
         broadcastParty(party, Component.text("The party was disbanded by " + actor.getName() + ".", NamedTextColor.RED));
         parties.remove(party.id());
         for (UUID memberId : members) {
+            plugin.disablePartyChat(memberId);
             partyByMember.remove(memberId);
             Player online = Bukkit.getPlayer(memberId);
             if (online != null && online.isOnline()) {
@@ -809,6 +885,12 @@ public final class PartyManager {
         openNoPartyDialog(actor);
     }
 
+    private void playPartySound(Player player, String key, float pitch) {
+        if (player == null || !player.isOnline()) return;
+        Sound sound = Registry.SOUND_EVENT.get(NamespacedKey.minecraft(key));
+        if (sound != null) player.playSound(player.getLocation(), sound, 1.0f, pitch);
+    }
+
     private void removeMember(Party party, UUID uuid, String reason) {
         boolean wasLeader = party.leader().equals(uuid);
         Player removed = Bukkit.getPlayer(uuid);
@@ -817,6 +899,7 @@ public final class PartyManager {
 
         party.remove(uuid);
         partyByMember.remove(uuid);
+        plugin.disablePartyChat(uuid);
 
         if (party.size() == 0) {
             parties.remove(party.id());

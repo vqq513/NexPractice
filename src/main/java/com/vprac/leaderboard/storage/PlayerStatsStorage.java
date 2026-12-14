@@ -4,7 +4,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-/** Persistent backend for queue match statistics and the rank progression derived from wins. */
+/** Persistent backend for per-kit queue match statistics, ranks, and queue-only win streaks. */
 public interface PlayerStatsStorage extends AutoCloseable {
     /** Loads UUID -> YAML snapshot, where the snapshot root is a section named "player". */
     Map<String, String> loadAll() throws Exception;
@@ -14,6 +14,9 @@ public interface PlayerStatsStorage extends AutoCloseable {
                         Map<String, Map<String, Integer>> periodDeltas);
 
     void updateName(UUID uuid, String playerName);
+
+    /** Updates the current and best consecutive queue-match win streak for one kit. */
+    void updateStreak(UUID uuid, String playerName, String kitId, int currentStreak, int bestStreak);
 
     /** Replaces a player's complete stats subtree; used only for one-time YAML-to-database migration. */
     void replacePlayer(UUID uuid, String serializedPlayerYaml);

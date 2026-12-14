@@ -2,6 +2,7 @@ package com.vprac.arena;
 
 import com.vprac.VpracPlugin;
 import com.vprac.util.Texts;
+import com.vprac.util.ItemTooltips;
 import io.papermc.paper.event.player.AsyncChatEvent;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
@@ -52,12 +53,12 @@ public final class ArenaMenuManager implements Listener {
             Texts.send(sender, "This command can only be used by a player.");
             return true;
         }
-        if (!player.hasPermission("vprac.admin.arenamenu")) {
-            Texts.send(player, "You do not have permission to use /varenamenu.");
+        if (!player.hasPermission("nxprac.admin")) {
+            Texts.send(player, "You do not have permission to use /nx admin arenas menu.");
             return true;
         }
         if (args.length != 0) {
-            Texts.send(player, "Usage: /varenamenu");
+            Texts.send(player, "Usage: /nx admin arenas menu");
             return true;
         }
         openArenaList(player, 0);
@@ -76,7 +77,7 @@ public final class ArenaMenuManager implements Listener {
         inventory.setItem(4, menuItem(Material.COMPASS, "&6NexPractice Arena Manager", List.of(
                 "&7Select an arena to edit its instances, compatible kits, name, and status.",
                 "&7Pages: &f" + (safePage + 1) + "&7/&f" + (maxPage + 1),
-                "&8Create new templates with /varena create <name>."
+                "&8Create new templates with /nx admin arenas create <name>."
         )));
         int start = safePage * PAGE_SIZE;
         for (int i = 0; i < PAGE_SIZE && start + i < all.size(); i++) {
@@ -168,8 +169,8 @@ public final class ArenaMenuManager implements Listener {
         inventory.setItem(17, menuItem(arena.bedfightEnabled() ? Material.RED_BED : Material.GRAY_BED,
                 arena.bedfightEnabled() ? "&aBedfight: Enabled" : "&cBedfight: Disabled",
                 List.of("&7Bedfight is queue-only and uses two stored beds plus a void region.",
-                        "&7Setup beds: /varena bedsetup " + arena.id(),
-                        "&7Set void: /varena bedsetvoid " + arena.id(),
+                        "&7Setup beds: /nx admin arenas bedfight setup " + arena.id(),
+                        "&7Set void: /nx admin arenas bedfight setvoid " + arena.id(),
                         "&7Configuration: " + (arena.bedfightReady() ? "&aComplete" : "&cIncomplete"),
                         "&eClick to " + (arena.bedfightEnabled() ? "disable" : "enable") + " Bedfight.")));
         inventory.setItem(13, menuItem(Material.PAPER, "&bKit selection", List.of(
@@ -497,6 +498,6 @@ public final class ArenaMenuManager implements Listener {
             meta.lore(lines);
         }
         item.setItemMeta(meta);
-        return item;
+        return ItemTooltips.hideWeaponAttributes(item);
     }
 }

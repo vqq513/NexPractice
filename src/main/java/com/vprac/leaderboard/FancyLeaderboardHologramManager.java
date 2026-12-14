@@ -100,7 +100,7 @@ public final class FancyLeaderboardHologramManager implements Listener {
             return;
         }
         if (!Bukkit.getPluginManager().isPluginEnabled("FancyHolograms")) {
-            plugin.getLogger().warning("FancyHolograms is not installed. /vhg leaderboard holograms are unavailable; all other NexPractice features remain enabled.");
+            plugin.getLogger().warning("FancyHolograms is not installed. /nx admin holograms leaderboard holograms are unavailable; all other NexPractice features remain enabled.");
             return;
         }
         try {
@@ -124,7 +124,7 @@ public final class FancyLeaderboardHologramManager implements Listener {
             if (initializeAttempts <= 10) {
                 Bukkit.getScheduler().runTaskLater(plugin, this::initializeDisplaysWhenReady, 20L);
             } else {
-                plugin.getLogger().warning("FancyHolograms did not finish loading; leaderboard display migration was deferred. Run /vhg reload after FancyHolograms is ready.");
+                plugin.getLogger().warning("FancyHolograms did not finish loading; leaderboard display migration was deferred. Run /nx admin holograms reload after FancyHolograms is ready.");
             }
             return;
         }
@@ -144,8 +144,8 @@ public final class FancyLeaderboardHologramManager implements Listener {
     }
 
     public boolean handleCommand(org.bukkit.command.CommandSender sender, String[] args) {
-        if (!sender.hasPermission("vprac.admin.holograms")) {
-            Texts.send(sender, "&cYou do not have permission to use /vhg.");
+        if (!sender.hasPermission("nxprac.admin")) {
+            Texts.send(sender, "&cYou do not have permission to use /nx admin holograms.");
             return true;
         }
         if (args.length == 0 || args[0].equalsIgnoreCase("help")) {
@@ -194,7 +194,7 @@ public final class FancyLeaderboardHologramManager implements Listener {
             if (!ensureFancyAvailable(player)) return true;
             if (!args[2].equalsIgnoreCase("wins") && !args[2].equalsIgnoreCase("kills")
                     && !args[2].equalsIgnoreCase("kdr") && !args[2].equalsIgnoreCase("rank")) {
-                Texts.send(player, "&cUsage: /vhg create leaderboards <wins|kills|kdr|rank>");
+                Texts.send(player, "&cUsage: /nx admin holograms create leaderboard <wins|kills|kdr|rank>");
                 return true;
             }
             Metric metric = Metric.fromId(args[2]);
@@ -254,10 +254,10 @@ public final class FancyLeaderboardHologramManager implements Listener {
     }
 
     private void sendHelp(org.bukkit.command.CommandSender sender) {
-        Texts.send(sender, "&c/vhg create leaderboards <wins|kills|kdr|rank>");
-        Texts.send(sender, "&c/vhg list");
-        Texts.send(sender, "&c/vhg delete leaderboards <id>");
-        Texts.send(sender, "&c/vhg reload");
+        Texts.send(sender, "&c/nx admin holograms create leaderboard <wins|kills|kdr|rank>");
+        Texts.send(sender, "&c/nx admin holograms list");
+        Texts.send(sender, "&c/nx admin holograms delete <id>");
+        Texts.send(sender, "&c/nx admin holograms reload");
     }
 
     private boolean ensureFancyAvailable(org.bukkit.command.CommandSender sender) {

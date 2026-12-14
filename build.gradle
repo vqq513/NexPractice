@@ -4,9 +4,9 @@ plugins {
 }
 
 group = 'com.vprac'
-version = '1.0.0'
+version = '1.1.0'
 
-description = 'NexPractice Paper 1.21.11–26.3 practice queues, single-elimination tournaments, coins and cosmetics, configurable party capacity, Creative flight, single native-billboard text leaderboard holograms, lobby flight, rank progression, party chat and team management, configurable scoreboards, match reports, spectators, native Dialogs, and FAWE arena instances'
+description = 'A feature-rich PvP practice plugin for Paper and Purpur featuring kit matchmaking, duels, parties, tournaments, custom kits, BedFight, individual kit ranks, cosmetics, and configurable gameplay.'
 
 java {
     toolchain {
@@ -29,8 +29,9 @@ dependencies {
     // Optional-by-config player-stat storage backends; bundled so admins do not need separate JDBC/Mongo driver plugins.
     implementation 'com.mysql:mysql-connector-j:9.7.0'
     implementation 'org.mongodb:mongodb-driver-sync:5.13.0'
-    // Compile against the lowest supported API so the same Java 21 bytecode can load on later Paper releases.
-    // Keep shared source limited to APIs available on Paper 1.21.11.
+    // Purpur is a Paper-based drop-in server and includes the Paper API. Compile against the
+    // lowest shared API so one Java 21 artifact can run across supported Paper and Purpur lines.
+    // Keep shared source limited to APIs available on Paper/Purpur 1.21.11.
     compileOnly 'io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT'
     compileOnly 'com.fastasyncworldedit:FastAsyncWorldEdit-Core'
     compileOnly('com.fastasyncworldedit:FastAsyncWorldEdit-Bukkit') { transitive = false }

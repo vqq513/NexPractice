@@ -98,6 +98,17 @@ public final class MongoPlayerStatsStorage extends AbstractPlayerStatsStorage {
         collection.updateOne(eq("_id", uuid.toString()), combine(updates), new UpdateOptions().upsert(true));
     }
 
+    @Override protected void updateStreakNow(UUID uuid, String playerName, String kitId,
+                                               int currentStreak, int bestStreak) {
+        String kit = kitId.toLowerCase(Locale.ROOT);
+        collection.updateOne(eq("_id", uuid.toString()), combine(
+                set("name", safeName(playerName, uuid)),
+                set("kits." + kit + ".played", true),
+                set("kits." + kit + ".current-killstreak", Math.max(0, currentStreak)),
+                com.mongodb.client.model.Updates.max("kits." + kit + ".best-killstreak", Math.max(currentStreak, bestStreak))
+        ), new UpdateOptions().upsert(true));
+    }
+
     @Override protected void updateNameNow(UUID uuid, String playerName) {
         collection.updateOne(eq("_id", uuid.toString()), set("name", playerName));
     }

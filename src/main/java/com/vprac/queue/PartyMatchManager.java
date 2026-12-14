@@ -3,6 +3,9 @@ package com.vprac.queue;
 import com.vprac.VpracPlugin;
 import com.vprac.arena.ArenaData;
 import com.vprac.party.Party;
+import com.vprac.kit.KitData;
+import com.vprac.kit.CustomKitManager;
+import com.vprac.kit.KitRulesManager;
 import com.vprac.util.Texts;
 import com.vprac.util.TitleAnimations;
 import net.kyori.adventure.title.Title;
@@ -90,6 +93,31 @@ public final class PartyMatchManager {
     }
 
     public boolean startPartyFight(Player leader, Party party, Mode requestedMode, String kitId) {
+        return startPartyFightInternal(leader, party, requestedMode, kitId, null, null, null, null);
+    }
+
+    /** Starts a party fight using the leader's saved custom-kit snapshot and rules. */
+    public boolean startCustomKitPartyFight(Player leader, Party party, Mode requestedMode,
+                                            CustomKitManager.SavedCustomKit savedKit) {
+        if (savedKit == null || savedKit.kitData() == null) {
+            Texts.send(leader, "That custom kit is no longer available.");
+            return false;
+        }
+        String sourceKit = savedKit.sourceKitId();
+        if (sourceKit == null || !plugin.getKitManager().exists(sourceKit)) {
+            sourceKit = plugin.getKitManager().getKitIds().stream().findFirst().orElse(null);
+        }
+        if (sourceKit == null) {
+            Texts.send(leader, "A built-in kit must exist to provide the party match's kit context.");
+            return false;
+        }
+        return startPartyFightInternal(leader, party, requestedMode, sourceKit, savedKit.kitData(),
+                savedKit.name(), savedKit.rules(), savedKit.selectedArenaId());
+    }
+
+    private boolean startPartyFightInternal(Player leader, Party party, Mode requestedMode, String kitId,
+                                            KitData customKit, String customKitName,
+                                            CustomKitManager.CustomKitRules customKitRules, String selectedArenaId) {
         if (party == null || !party.leader().equals(leader.getUniqueId())) {
             Texts.send(leader, "Only the party leader can start a party fight.");
             return false;
@@ -125,13 +153,30 @@ public final class PartyMatchManager {
         }
 
         PartyMatch.Mode mode = requestedMode == Mode.FFA ? PartyMatch.Mode.FFA : PartyMatch.Mode.SPLIT;
-        ArenaData arena = mode == PartyMatch.Mode.FFA
-                ? plugin.getArenaManager().acquireAvailablePartyFfa(kitId)
-                : plugin.getArenaManager().acquireAvailableForPartySplit(kitId);
+        boolean bedfight = customKitRules != null && customKitRules.isEnabled(KitRulesManager.Rule.BEDFIGHT);
+        if (customKit != null && mode == PartyMatch.Mode.FFA && bedfight) {
+            Texts.send(leader, "BedFight custom kits can only be used in Party Split.");
+            return false;
+        }
+        ArenaData arena;
+        if (customKit != null) {
+            arena = plugin.getArenaManager().acquireAvailableForCustomKitParty(selectedArenaId, mode == PartyMatch.Mode.FFA, bedfight);
+            // A saved duel arena may not satisfy Party FFA/Split layout requirements or may be busy;
+            // fall back to a random arena compatible with this party mode.
+            if (arena == null && selectedArenaId != null && !selectedArenaId.isBlank()) {
+                arena = plugin.getArenaManager().acquireAvailableForCustomKitParty(null, mode == PartyMatch.Mode.FFA, bedfight);
+            }
+        } else {
+            arena = mode == PartyMatch.Mode.FFA
+                    ? plugin.getArenaManager().acquireAvailablePartyFfa(kitId)
+                    : plugin.getArenaManager().acquireAvailableForPartySplit(kitId);
+        }
         if (arena == null) {
-            Texts.send(leader, mode == PartyMatch.Mode.FFA
-                    ? "No non-Bedfight party FFA arena is available right now."
-                    : "No compatible party Split arena with two configured spawns is available right now.");
+            Texts.send(leader, customKit != null
+                    ? "No compatible arena is available for this custom kit and party mode right now."
+                    : mode == PartyMatch.Mode.FFA
+                        ? "No non-Bedfight party FFA arena is available right now."
+                        : "No compatible party Split arena with two configured spawns is available right now.");
             return false;
         }
         List<Location> spawns;
@@ -145,7 +190,7 @@ public final class PartyMatchManager {
         } else {
             if (arena.spawnOne() == null || arena.spawnTwo() == null) {
                 plugin.getArenaManager().release(arena);
-                Texts.send(leader, "That Split arena needs both /varena setspawn locations configured.");
+                Texts.send(leader, "That Split arena needs both /nx admin arenas setspawn locations configured.");
                 return false;
             }
             spawns = List.of(arena.spawnOne(), arena.spawnTwo());
@@ -153,7 +198,8 @@ public final class PartyMatchManager {
 
         // Remove any solo queue selections before claiming participants for the party fight.
         for (UUID uuid : members) plugin.getQueueManager().removeFromAllQueues(uuid);
-        PartyMatch match = new PartyMatch(party.id(), members, kitId, arena, mode);
+        PartyMatch match = new PartyMatch(party.id(), members, kitId, arena, mode,
+                customKit, customKitName, customKitRules);
         // The rounds-to-win kit option belongs to solo queues only. Party FFA/Split is one fight.
         match.setRoundsToWin(1);
         if (mode == PartyMatch.Mode.SPLIT) {
@@ -197,7 +243,7 @@ public final class PartyMatchManager {
                 Location spawn = chooseSpawn(match, i, spawns);
                 match.setArenaTeleportInProgress(true);
                 try {
-                    prepareForPartyMatch(member, match.kitId(), spawn);
+                    prepareForPartyMatch(member, match, spawn);
                 } finally {
                     match.setArenaTeleportInProgress(false);
                 }
@@ -286,7 +332,7 @@ public final class PartyMatchManager {
                 if (member == null || !member.isOnline()) continue;
                 match.setArenaTeleportInProgress(true);
                 try {
-                    prepareForPartyMatch(member, match.kitId(), i < 2 ? firstSpawn : secondSpawn);
+                    prepareForPartyMatch(member, match, i < 2 ? firstSpawn : secondSpawn);
                 } finally {
                     match.setArenaTeleportInProgress(false);
                 }
@@ -351,21 +397,38 @@ public final class PartyMatchManager {
 
 
     private void prepareForPartyMatch(Player player, String kitId, Location spawn) {
+        prepareForPartyMatch(player, kitId, null, null, spawn);
+    }
+
+    private void prepareForPartyMatch(Player player, PartyMatch match, Location spawn) {
+        prepareForPartyMatch(player, match.kitId(), match.customKit(), match.customKitRules(), spawn);
+    }
+
+    private void prepareForPartyMatch(Player player, String kitId, KitData customKit,
+                                      CustomKitManager.CustomKitRules customKitRules, Location spawn) {
         player.closeInventory();
         player.closeDialog();
         player.setGameMode(GameMode.SURVIVAL);
-        if (!plugin.getKitProfileManager().applySelected(player, kitId)) plugin.getKitManager().apply(player.getInventory(), kitId);
+        if (customKit != null) {
+            player.getInventory().clear();
+            player.getInventory().setStorageContents(customKit.contents());
+            player.getInventory().setArmorContents(customKit.armor());
+            ItemStack offhand = customKit.offhand();
+            player.getInventory().setItemInOffHand(offhand == null ? new ItemStack(Material.AIR) : offhand);
+        } else if (!plugin.getKitProfileManager().applySelected(player, kitId)) {
+            plugin.getKitManager().apply(player.getInventory(), kitId);
+        }
         if (plugin.getCosmeticsManager() != null) plugin.getCosmeticsManager().applyArmorTrims(player);
         if (player.getAttribute(Attribute.MAX_HEALTH) != null) {
             double maxHealth = player.getAttribute(Attribute.MAX_HEALTH).getValue();
             player.setHealth(Math.min(maxHealth, 20.0));
         }
+        boolean unlimitedHunger = customKitRules != null
+                ? customKitRules.isEnabled(KitRulesManager.Rule.UNLIMITED_HUNGER)
+                : plugin.getKitRulesManager().enabled(kitId, KitRulesManager.Rule.UNLIMITED_HUNGER);
         player.setFoodLevel(20);
-        // Clear exhaustion carried from the lobby/previous match. Unlimited Hunger grants
-        // full saturation; when disabled, vanilla survival hunger is allowed to drain normally.
         player.setExhaustion(0.0f);
-        player.setSaturation(plugin.getKitRulesManager().enabled(kitId,
-                com.vprac.kit.KitRulesManager.Rule.UNLIMITED_HUNGER) ? 20.0f : 0.0f);
+        player.setSaturation(unlimitedHunger ? 20.0f : 0.0f);
         player.setFireTicks(0);
         player.setFallDistance(0.0f);
         player.setAllowFlight(false);
@@ -647,7 +710,7 @@ public final class PartyMatchManager {
                     player.setGravity(true);
                     player.setGameMode(GameMode.SURVIVAL);
                     Location spawn = chooseSpawn(match, i, spawns);
-                    prepareForPartyMatch(player, match.kitId(), spawn);
+                    prepareForPartyMatch(player, match, spawn);
                 }
                 match.setRoundTransitioning(false);
                 match.setCountdown(true);
@@ -771,6 +834,10 @@ public final class PartyMatchManager {
     }
 
     private void finishMatch(PartyMatch match, Set<UUID> winners) {
+        finishMatch(match, winners, false);
+    }
+
+    private void finishMatch(PartyMatch match, Set<UUID> winners, boolean draw) {
         if (match.finishing()) return;
         match.setFinishing(true);
         match.setCountdown(false);
@@ -784,7 +851,13 @@ public final class PartyMatchManager {
         for (UUID uuid : match.members()) {
             Player player = Bukkit.getPlayer(uuid);
             if (player != null && player.isOnline() && !match.isReturned(uuid)) {
-                if (winnerSet.contains(uuid)) {
+                if (draw) {
+                    player.sendMessage(Texts.component("&eMatch ended in a draw because the time limit was reached."));
+                    player.showTitle(Title.title(Texts.component("&a&l⌛ Draw! &7⌛"), Component.empty(),
+                            Title.Times.times(Duration.ofMillis(100), Duration.ofSeconds(2), Duration.ofMillis(200))));
+                    clearInventory(player);
+                    player.setInvulnerable(true);
+                } else if (winnerSet.contains(uuid)) {
                     showVictory(player);
                     clearInventory(player);
                     player.setInvulnerable(true);
@@ -798,7 +871,6 @@ public final class PartyMatchManager {
             }
             scheduleLobbyReturn(match, uuid, 60L);
         }
-        // Wait until the 3-second result return operations have completed before restoring/releasing the arena.
         Bukkit.getScheduler().runTaskLater(plugin, () -> restoreAndRelease(match), 65L);
     }
 
@@ -925,8 +997,7 @@ public final class PartyMatchManager {
         });
     }
 
-    public boolean handleRespawn(PlayerRespawnEvent event) {
-        Player player = event.getPlayer();
+    public boolean handleRespawn(PlayerRespawnEvent event) {        Player player = event.getPlayer();
         UUID uuid = player.getUniqueId();
         PartyMatch match = byPlayer.get(uuid);
         if (match == null) return false;
@@ -1092,7 +1163,7 @@ public final class PartyMatchManager {
 
         match.deathLocations().remove(uuid);
         player.clearTitle();
-        prepareForPartyMatch(player, match.kitId(), spawn);
+        prepareForPartyMatch(player, match, spawn);
         player.setInvulnerable(true);
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             PartyMatch current = byPlayer.get(uuid);
@@ -1227,13 +1298,14 @@ public final class PartyMatchManager {
 
     public void maintainMatchNeeds() {
         for (PartyMatch match : new HashSet<>(byParty.values())) {
+            checkPartyMatchTimeLimit(match);
+            if (match.finishing()) continue;
             for (UUID uuid : match.alive()) {
                 Player player = Bukkit.getPlayer(uuid);
                 if (player == null || !player.isOnline() || player.isDead()) continue;
 
-                if (match.onArena()) plugin.maintainKitHunger(player, match.kitId());
+                if (match.onArena()) plugin.maintainKitHunger(player, match);
                 if (match.onArena() && !match.countdown() && !match.finishing() && player.isInvulnerable()) {
-                    // Countdown protection ends as soon as active party combat begins.
                     player.setInvulnerable(false);
                 }
                 if (match.finishing() || (match.countdown() && match.onArena())) {
@@ -1241,5 +1313,54 @@ public final class PartyMatchManager {
                 }
             }
         }
+    }
+
+    private int matchTimeLimitSeconds() {
+        return Math.max(1, Math.min(600, plugin.getConfig().getInt("match-time-limit-seconds", 600)));
+    }
+
+    private void checkPartyMatchTimeLimit(PartyMatch match) {
+        if (match == null || match.finishing() || !match.onArena() || match.countdown()
+                || match.roundTransitioning() || match.startedAtMillis() <= 0L) return;
+        if (System.currentTimeMillis() - match.startedAtMillis() < matchTimeLimitSeconds() * 1000L) return;
+        resolvePartyTimeLimit(match);
+    }
+
+    private void resolvePartyTimeLimit(PartyMatch match) {
+        if (match.finishing()) return;
+        // A timer expiry is always a draw in both Party FFA and Party Split. In particular,
+        // never select a team and then finish with an empty winner set when all of that team's
+        // members have already returned to the lobby. Tournament callbacks receive an empty
+        // winner set so their bracket can resolve the bout as having no winner.
+        finishMatch(match, Set.of(), true);
+    }
+
+    private void sendPartyMessage(PartyMatch match, String message) {
+        for (UUID uuid : match.members()) {
+            Player player = Bukkit.getPlayer(uuid);
+            if (player != null && player.isOnline()) Texts.send(player, message);
+        }
+    }
+
+    private int teamKills(PartyMatch match, int team) {
+        int total = 0;
+        for (UUID uuid : match.members()) if (match.team(uuid) == team) total += match.kills(uuid);
+        return total;
+    }
+
+    private int teamAlive(PartyMatch match, int team) {
+        int total = 0;
+        for (UUID uuid : match.alive()) if (match.team(uuid) == team) total++;
+        return total;
+    }
+
+    private double teamHealth(PartyMatch match, int team) {
+        double total = 0.0;
+        for (UUID uuid : match.alive()) {
+            if (match.team(uuid) != team) continue;
+            Player player = Bukkit.getPlayer(uuid);
+            if (player != null && player.isOnline() && !player.isDead()) total += player.getHealth();
+        }
+        return total;
     }
 }

@@ -6,7 +6,7 @@ import com.vprac.queue.PartyMatch;
 import com.vprac.leaderboard.LeaderboardManager;
 import com.vprac.leaderboard.KitRankProgression;
 import com.vprac.util.Texts;
-import fr.mrmicky.fastboard.FastBoard;
+import fr.mrmicky.fastboard.adventure.FastBoard;
 import me.clip.placeholderapi.PlaceholderAPI;
 import io.papermc.paper.dialog.Dialog;
 import io.papermc.paper.event.player.PlayerCustomClickEvent;
@@ -17,12 +17,13 @@ import io.papermc.paper.registry.data.dialog.type.DialogType;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.nbt.api.BinaryTagHolder;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.object.ObjectContents;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
-import org.bukkit.ChatColor;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -500,11 +501,11 @@ public final class PlayerPreferencesManager {
         } catch (RuntimeException exception) {
             plugin.getLogger().fine("PlaceholderAPI failed while rendering the NexPractice scoreboard title: " + exception.getMessage());
         }
-        board.updateTitle(color(renderedTitle));
+        board.updateTitle(LegacyComponentSerializer.legacyAmpersand().deserialize(renderedTitle));
 
         List<String> configuredLines = plugin.getConfig().getStringList(sectionPath + ".lines");
         if (configuredLines.size() > 15) configuredLines = configuredLines.subList(0, 15);
-        List<String> rendered = new ArrayList<>(configuredLines.size());
+        List<Component> rendered = new ArrayList<>(configuredLines.size());
         for (String configuredLine : configuredLines) {
             String line = configuredLine == null ? "" : configuredLine;
             line = replaceSimplePlaceholders(line, values);
@@ -514,16 +515,55 @@ public final class PlayerPreferencesManager {
                 // A third-party expansion should not be able to break the player's entire sidebar.
                 plugin.getLogger().fine("PlaceholderAPI failed while rendering a NexPractice scoreboard line: " + exception.getMessage());
             }
-            // Keep the bold requested for the clock glyph without changing the project's default
-            // non-bold treatment for ordinary scoreboard lines.
-            if ("lobby".equals(section) && configuredLine != null && configuredLine.startsWith("&7&l⌚")) {
-                rendered.add(net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection()
-                        .serialize(net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacyAmpersand().deserialize(line)));
-            } else {
-                rendered.add(color(line));
-            }
+            rendered.add(renderScoreboardComponent(player, context, line));
         }
-        board.updateLines(rendered.toArray(new String[0]));
+        board.updateLines(rendered);
+    }
+
+    /**
+     * Deserializes configurable legacy scoreboard text while replacing native player-head tokens
+     * with Minecraft 1.21.9+ player object components.
+     */
+    private Component renderScoreboardComponent(Player viewer, BoardContext context, String line) {
+        final String ownHeadToken = "%vprac_player_head%";
+        final String opponentHeadToken = "%vprac_opponent_head%";
+        UUID subjectId = context.subjectId() == null ? viewer.getUniqueId() : context.subjectId();
+        UUID opponentId = context.opponentId();
+
+        Component result = Component.empty();
+        int cursor = 0;
+        while (cursor < line.length()) {
+            int ownIndex = line.indexOf(ownHeadToken, cursor);
+            int opponentIndex = line.indexOf(opponentHeadToken, cursor);
+            int nextIndex;
+            boolean ownHead;
+            if (ownIndex == -1 && opponentIndex == -1) {
+                nextIndex = -1;
+                ownHead = false;
+            } else if (ownIndex != -1 && (opponentIndex == -1 || ownIndex <= opponentIndex)) {
+                nextIndex = ownIndex;
+                ownHead = true;
+            } else {
+                nextIndex = opponentIndex;
+                ownHead = false;
+            }
+
+            if (nextIndex == -1) {
+                result = result.append(LegacyComponentSerializer.legacyAmpersand().deserialize(line.substring(cursor)));
+                break;
+            }
+            if (nextIndex > cursor) {
+                result = result.append(LegacyComponentSerializer.legacyAmpersand()
+                        .deserialize(line.substring(cursor, nextIndex)));
+            }
+
+            UUID headId = ownHead ? subjectId : opponentId;
+            if (headId != null) {
+                result = result.append(Component.object(ObjectContents.playerHead(headId)));
+            }
+            cursor = nextIndex + (ownHead ? ownHeadToken.length() : opponentHeadToken.length());
+        }
+        return result;
     }
 
     private Map<String, String> buildPlaceholderValues(Player player, BoardContext context,
@@ -559,7 +599,13 @@ public final class PlayerPreferencesManager {
         values.put("vprac_queueing", Integer.toString(queueing));
         values.put("vprac_online", Integer.toString(onlineCount));
         values.put("vprac_status", statusFor(context));
-        values.put("vprac_kit", context.kitId() == null ? "None" : plugin.getKitManager().getDisplayName(context.kitId()));
+        String displayKit = context.kitId() == null ? "None" : plugin.getKitManager().getDisplayName(context.kitId());
+        if (context.soloMatch() != null && context.soloMatch().customKitName() != null) {
+            displayKit = context.soloMatch().customKitName();
+        } else if (context.partyMatch() != null && context.partyMatch().customKitName() != null) {
+            displayKit = context.partyMatch().customKitName();
+        }
+        values.put("vprac_kit", displayKit);
         values.put("vprac_opponent", opponentName(context));
         values.put("vprac_opponent_ping", opponentPing(context));
         values.put("vprac_match_time", matchTime(context));
@@ -811,10 +857,6 @@ public final class PlayerPreferencesManager {
         if (ping < greenBelow) return plugin.getConfig().getString("scoreboard.ping-colors.good", "&a");
         if (ping < yellowBelow) return plugin.getConfig().getString("scoreboard.ping-colors.medium", "&e");
         return plugin.getConfig().getString("scoreboard.ping-colors.high", "&c");
-    }
-
-    private static String color(String text) {
-        return ChatColor.translateAlternateColorCodes('&', text);
     }
 
     private record BoardContext(UUID subjectId, Match soloMatch, PartyMatch partyMatch,

@@ -28,6 +28,7 @@ public abstract class AbstractPlayerStatsStorage implements PlayerStatsStorage {
                                               Map<String, Integer> deltas,
                                               Map<String, Map<String, Integer>> periodDeltas) throws Exception;
     protected abstract void updateNameNow(UUID uuid, String playerName) throws Exception;
+    protected abstract void updateStreakNow(UUID uuid, String playerName, String kitId, int currentStreak, int bestStreak) throws Exception;
     protected abstract void replacePlayerNow(UUID uuid, String serializedPlayerYaml) throws Exception;
     protected abstract void removeKitNow(String kitId) throws Exception;
     protected abstract void closeResources();
@@ -52,6 +53,14 @@ public abstract class AbstractPlayerStatsStorage implements PlayerStatsStorage {
     public final void updateName(UUID uuid, String playerName) {
         if (uuid == null || playerName == null || playerName.isBlank()) return;
         enqueue("updating player name", () -> updateNameNow(uuid, playerName));
+    }
+
+    @Override
+    public final void updateStreak(UUID uuid, String playerName, String kitId, int currentStreak, int bestStreak) {
+        if (uuid == null || kitId == null || kitId.isBlank()) return;
+        int current = Math.max(0, currentStreak);
+        int best = Math.max(current, bestStreak);
+        enqueue("updating queue streak", () -> updateStreakNow(uuid, playerName, kitId, current, best));
     }
 
     @Override

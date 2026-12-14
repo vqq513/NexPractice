@@ -154,6 +154,10 @@ public final class KitManager {
     public List<String> getCustomKitIds() { return List.copyOf(customKits.keySet()); }
 
     public String getDisplayName(String id) {
+        if (id == null) return "Unknown";
+        String normalized = id.toLowerCase(Locale.ROOT);
+        String configured = data.getString("kit-display." + normalized + ".name");
+        if (configured != null && !configured.isBlank()) return configured;
         if (SWORD_ID.equalsIgnoreCase(id)) return "Sword";
         String readable = id.replace('_', ' ').replace('-', ' ');
         StringBuilder result = new StringBuilder();
@@ -167,6 +171,10 @@ public final class KitManager {
     }
 
     public Material getIconMaterial(String id) {
+        if (id == null) return Material.CHEST;
+        String normalized = id.toLowerCase(Locale.ROOT);
+        Material configured = parseMaterial(data.getString("kit-display." + normalized + ".icon"));
+        if (configured != null && !configured.isAir()) return configured;
         if (SWORD_ID.equalsIgnoreCase(id)) return Material.DIAMOND_SWORD;
         KitData kit = get(id);
         if (kit == null) return Material.CHEST;
@@ -179,6 +187,34 @@ public final class KitManager {
         }
         ItemStack offhand = kit.offhand();
         return offhand != null && !offhand.getType().isAir() ? offhand.getType() : Material.CHEST;
+    }
+
+
+    /** Changes a kit's visible name without changing its stable ID or orphaning saved stats/profiles. */
+    public boolean renameKit(String id, String displayName) throws IOException {
+        if (id == null || !exists(id) || displayName == null) return false;
+        String normalized = id.toLowerCase(Locale.ROOT);
+        String safeName = displayName.trim();
+        if (safeName.isEmpty() || safeName.length() > 48) return false;
+        data.set("kit-display." + normalized + ".name", safeName);
+        data.save(file);
+        return true;
+    }
+
+    /** Changes the queue/menu icon for a built-in or custom kit. */
+    public boolean setKitIcon(String id, Material icon) throws IOException {
+        if (id == null || !exists(id) || icon == null || icon.isAir()) return false;
+        String normalized = id.toLowerCase(Locale.ROOT);
+        String key = icon.getKey().toString();
+        data.set("kit-display." + normalized + ".icon", key);
+        // Keep custom-kit's original field synchronized for older integrations/config readers.
+        if (customKits.containsKey(normalized)) data.set("kits." + normalized + ".icon", key);
+        data.save(file);
+        KitData current = customKits.get(normalized);
+        if (current != null) {
+            customKits.put(normalized, new KitData(current.id(), current.contents(), current.armor(), current.offhand(), icon));
+        }
+        return true;
     }
 
     public void apply(PlayerInventory inventory, String id) {

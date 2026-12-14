@@ -7,17 +7,20 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Locale;
 
-/** Persistent per-kit gameplay switches configured from /vkitsettings. */
+/** Persistent per-kit gameplay switches configured from /nx admin kits settings. */
 public final class KitRulesManager {
     public enum Rule {
         BUILD("build", false),
         DESTROY("destroy", false),
+        DESTROY_MAP("destroy-map", false),
+        BEDFIGHT("bedfight", false),
         CRAFTING("crafting", false),
         HEALTH_REGEN("health-regeneration", true),
         UNLIMITED_HUNGER("unlimited-hunger", true),
         FALL_DAMAGE("fall-damage", true),
         AUTO_TNT_IGNITION("auto-tnt-ignition", false),
-        AUTO_CREEPER_IGNITION("auto-creeper-ignition", false);
+        AUTO_CREEPER_IGNITION("auto-creeper-ignition", false),
+        SHOW_HEARTS("show-hearts", false);
 
         private final String path;
         private final boolean defaultValue;

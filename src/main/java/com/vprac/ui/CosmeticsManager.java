@@ -4,6 +4,7 @@ import com.vprac.VpracPlugin;
 import com.vprac.queue.Match;
 import com.vprac.queue.PartyMatch;
 import com.vprac.util.Texts;
+import com.vprac.util.ItemTooltips;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -255,7 +256,7 @@ public final class CosmeticsManager implements Listener {
         lore.add("&7Selected patterns apply to all armor pieces.");
         meta.lore(Texts.nonItalicLore(lore.stream().map(Texts::component).toList()));
         item.setItemMeta(meta);
-        return item;
+        return ItemTooltips.hideWeaponAttributes(item);
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
@@ -494,7 +495,7 @@ public final class CosmeticsManager implements Listener {
         meta.displayName(Texts.nonItalic(Texts.component(name)));
         if (lore != null && !lore.isEmpty()) meta.lore(Texts.nonItalicLore(lore.stream().map(Texts::component).toList()));
         item.setItemMeta(meta);
-        return item;
+        return ItemTooltips.hideWeaponAttributes(item);
     }
 
     private String sectionFor(CosmeticsMenuHolder.Type type) {

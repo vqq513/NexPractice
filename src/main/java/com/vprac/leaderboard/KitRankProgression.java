@@ -67,6 +67,24 @@ public final class KitRankProgression {
         return level == null ? "Unranked" : level.displayName();
     }
 
+
+    /** Compact visible division tag used alongside the full rank name in rank-up announcements. */
+    public static String prefix(RankLevel level) {
+        if (level == null) return "";
+        String color = switch (level.division()) {
+            case "Iron" -> "&7";
+            case "Bronze" -> "&6";
+            case "Silver" -> "&f";
+            case "Gold" -> "&e";
+            case "Platinum" -> "&b";
+            case "Diamond" -> "&9";
+            case "Master" -> "&d";
+            case "Grandmaster" -> "&5";
+            default -> "&f";
+        };
+        return "&8[" + color + level.division().toUpperCase(java.util.Locale.ROOT) + "&8]";
+    }
+
     /** Sort key for the rank leaderboard. Unranked players sort below Iron III. */
     public static int rankOrdinal(int wins) {
         RankLevel level = currentLevel(wins);

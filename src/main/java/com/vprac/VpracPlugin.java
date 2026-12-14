@@ -11,6 +11,7 @@ import com.vprac.arena.ArenaMenuManager;
 import com.vprac.kit.KitManager;
 import com.vprac.kit.KitMenuHolder;
 import com.vprac.kit.KitProfileManager;
+import com.vprac.kit.CustomKitManager;
 import com.vprac.kit.KitRulesManager;
 import com.vprac.leaderboard.LeaderboardManager;
 import com.vprac.leaderboard.FancyLeaderboardHologramManager;
@@ -27,6 +28,7 @@ import com.vprac.queue.SpectatorTrackerHolder;
 import com.vprac.queue.QueueManager;
 import com.vprac.queue.MatchSpectatorManager;
 import com.vprac.util.Texts;
+import com.vprac.util.ItemTooltips;
 import com.vprac.ui.PlayerPreferencesManager;
 import com.vprac.ui.PracticeMenuManager;
 import com.vprac.ui.CosmeticsManager;
@@ -123,6 +125,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.bukkit.util.Vector;
 
 public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin implements Listener {
+    public static final int QUEUE_DIALOG_KITS_PER_PAGE = 6;
+    public static final int QUEUE_DIALOG_MAX_PAGES = 25;
+    private boolean queueDialogOverflowWarned;
     private NamespacedKey queueToolKey;
     private NamespacedKey editKitKey;
     private NamespacedKey arenaWandKey;
@@ -136,9 +141,12 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
     private NamespacedKey spectatorTrackerKey;
     private NamespacedKey spectatorLeaveKey;
     private NamespacedKey spectatorStopKey;
+    private NamespacedKey playAgainTypeKey;
+    private NamespacedKey playAgainValueKey;
     private NamespacedKey attackSpeedKey;
     private KitManager kitManager;
     private KitProfileManager kitProfileManager;
+    private CustomKitManager customKitManager;
     private KitRulesManager kitRulesManager;
     private ArenaManager arenaManager;
     private ArenaMenuManager arenaMenuManager;
@@ -147,6 +155,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
     private DuelManager duelManager;
     private PartyMatchManager partyMatchManager;
     private PlayerPreferencesManager playerPreferencesManager;
+    private BelowNameHealthManager belowNameHealthManager;
     private PracticeMenuManager practiceMenuManager;
     private CosmeticsManager cosmeticsManager;
     private CoinsManager coinsManager;
@@ -156,6 +165,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
     private MatchSpectatorManager matchSpectatorManager;
     private MatchReportManager matchReportManager;
     private TournamentManager tournamentManager;
+    private AdminCommandManager adminCommandManager;
     private final Map<UUID, KitModeState> kitModeStates = new HashMap<>();
     private final Map<UUID, Long> lastPacketUse = new ConcurrentHashMap<>();
     /** Recent player-to-Creeper hits, used to attribute explosion damage to the player who pushed the Creeper. */
@@ -170,6 +180,8 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
     /** Sender of the most recent incoming private message, used by /r. */
     private final Map<UUID, UUID> lastMessageFrom = new ConcurrentHashMap<>();
     private final Set<UUID> spectatorPacketUsers = ConcurrentHashMap.newKeySet();
+    /** Players who have toggled all normal chat messages into their current party. */
+    private final Set<UUID> partyChatMode = ConcurrentHashMap.newKeySet();
     private final Map<UUID, ArenaSetupState> arenaSetupStates = new HashMap<>();
     private final Map<UUID, BedSetupState> bedSetupStates = new HashMap<>();
     private final Map<UUID, BedVoidSetupState> bedVoidSetupStates = new HashMap<>();
@@ -185,8 +197,12 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         saveDefaultConfig();
         mergeConfigSectionFromDefaults("storage");
         mergeConfigSectionFromDefaults("lobby-clock");
+        mergeConfigSectionFromDefaults("queue-menu");
+        migrateQueueWinStreakHoverNames();
+        mergeConfigValueFromDefaults("match-time-limit-seconds");
         migrateLobbyScoreboardClockLine();
         migrateDefaultMatchScoreboard();
+        migrateScoreboardPlayerHeadLines();
         migrateScoreboardBranding();
         mergeConfigSectionFromDefaults("scoreboard.match-multiround");
         mergeConfigSectionFromDefaults("scoreboard.party-split-bedfight");
@@ -196,6 +212,8 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         mergeSettingsDefaultsIntoExistingConfig();
         mergeRespawnDefaultsIntoExistingConfig();
         mergeConfigSectionFromDefaults("leaderboards");
+        mergeConfigSectionFromDefaults("bedfight");
+        mergeConfigSectionFromDefaults("custom-kits");
         applyImmediateRespawnRuleToLoadedWorlds();
         mergeBedfightScoreboardDefaultsIntoExistingConfig();
         mergeSpecialItemDefaultsIntoExistingConfig();
@@ -213,9 +231,12 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         spectatorTrackerKey = new NamespacedKey("vprac", "spectator_tracker");
         spectatorLeaveKey = new NamespacedKey("vprac", "spectator_leave_party");
         spectatorStopKey = new NamespacedKey("vprac", "spectator_stop");
+        playAgainTypeKey = new NamespacedKey("vprac", "play_again_type");
+        playAgainValueKey = new NamespacedKey("vprac", "play_again_value");
         attackSpeedKey = new NamespacedKey("vprac", "queue_attack_speed");
         kitManager = new KitManager(this);
         kitProfileManager = new KitProfileManager(this);
+        customKitManager = new CustomKitManager(this);
         kitRulesManager = new KitRulesManager(this);
         leaderboardManager = new LeaderboardManager(this);
         leaderboardManager.startStorageRefresh();
@@ -229,10 +250,13 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         partyMatchManager = new PartyMatchManager(this);
         partyManager = new PartyManager(this);
         playerPreferencesManager = new PlayerPreferencesManager(this);
+        belowNameHealthManager = new BelowNameHealthManager(this);
         duelManager = new DuelManager(this);
         matchSpectatorManager = new MatchSpectatorManager(this);
         matchReportManager = new MatchReportManager(this);
         tournamentManager = new TournamentManager(this);
+        adminCommandManager = new AdminCommandManager(this);
+        if (getCommand("nx") != null) getCommand("nx").setTabCompleter(adminCommandManager);
         // FancyHolograms is optional and its API/runtime requirements may differ by Paper release.
         // Isolate linkage failures to the hologram feature so a mismatched optional dependency cannot disable the practice core.
         if (Bukkit.getPluginManager().isPluginEnabled("FancyHolograms")) {
@@ -261,6 +285,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
 
         Bukkit.getPluginManager().registerEvents(this, this);
         Bukkit.getPluginManager().registerEvents(practiceMenuManager, this);
+        Bukkit.getPluginManager().registerEvents(customKitManager, this);
         Bukkit.getPluginManager().registerEvents(cosmeticsManager, this);
         Bukkit.getPluginManager().registerEvents(tournamentManager, this);
         if (leaderboardHologramManager != null) {
@@ -286,6 +311,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         Bukkit.getScheduler().runTaskTimer(this, partyMatchManager::maintainMatchNeeds, 1L, 10L);
         Bukkit.getScheduler().runTaskTimer(this, this::pruneTrackedPlacedBlocks, 1200L, 1200L);
         playerPreferencesManager.startScoreboardUpdates();
+        belowNameHealthManager.start();
         Bukkit.getScheduler().runTaskTimer(this, queueManager::updateQueueActionBars, 20L, 20L);
         Bukkit.getScheduler().runTaskTimer(this, matchSpectatorManager::maintain, 10L, 10L);
         // Normalize NexPractice lobby items and preferences for already-online players after a plugin reload.
@@ -358,6 +384,42 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         }
     }
 
+    /**
+     * Updates legacy queue hover labels/placeholders on existing installations.
+     * The default config already uses Win Streak names, but saveDefaultConfig does not overwrite
+     * an existing server config, so this migration preserves custom lines while renaming old terms.
+     */
+    private void migrateQueueWinStreakHoverNames() {
+        List<String> lines = getConfig().getStringList("queue-menu.kit-hover-lines");
+        if (lines.isEmpty()) return;
+
+        boolean changed = false;
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
+            if (line == null || line.isEmpty()) continue;
+
+            String migrated = line
+                    .replace("%kitname_bestkillstreak%", "%kitname_bestwinstreak%")
+                    .replace("%player_kitname_currentstreak%", "%player_kitname_winstreak%")
+                    .replaceAll("(?i)Best\\s+Kill\\s*Streaks", "Best Win Streaks")
+                    .replaceAll("(?i)Best\\s+Kill\\s*Streak", "Best Win Streak")
+                    .replaceAll("(?i)Your\\s+current\\s+kill\\s*streak", "Your Win Streak")
+                    .replaceAll("(?i)Your\\s+current\\s+streak", "Your Win Streak")
+                    .replaceAll("(?i)Current\\s+kill\\s*streak", "Win Streak")
+                    .replaceAll("(?i)Current\\s+streak", "Win Streak");
+            if (!migrated.equals(line)) {
+                lines.set(i, migrated);
+                changed = true;
+            }
+        }
+
+        if (changed) {
+            getConfig().set("queue-menu.kit-hover-lines", lines);
+            saveConfig();
+            getLogger().info("Migrated queue hover labels and placeholders to Win Streak terminology.");
+        }
+    }
+
     /** Migrate only the old untouched default match sidebar; preserve any custom owner-defined layout. */
     private void migrateDefaultMatchScoreboard() {
         List<String> previousDefault = List.of(
@@ -371,7 +433,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         List<String> updatedDefault = List.of(
                 "&cFight",
                 "",
-                "🛈 &fScore: &c%vprac_round_score%&7 - &c%vprac_opponent_round_score%",
+                "&7ⓘ %vprac_player_head% &b%vprac_round_score% &7- %vprac_opponent_head% &c%vprac_opponent_round_score%",
                 "",
                 "&fOpponent: &b%vprac_opponent%",
                 "&fYour Ping: %player_ping_color%%player_ping%ms",
@@ -383,6 +445,51 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
             getConfig().set("scoreboard.match.lines", updatedDefault);
             saveConfig();
         }
+    }
+
+    /** Replaces only the bundled default score lines with native player-head object components. */
+    private void migrateScoreboardPlayerHeadLines() {
+        boolean changed = false;
+        String[] paths = {"scoreboard.match.lines", "scoreboard.match-multiround.lines"};
+        Map<String, Set<String>> oldDefaults = Map.of(
+                "scoreboard.match.lines", Set.of(
+                        "🛈 &fScore: &c%vprac_round_score%&7 - &c%vprac_opponent_round_score%",
+                        "&fScore: &c%vprac_round_score%&7 - &c%vprac_opponent_round_score%",
+                        "%vprac_player_head% &b%vprac_round_score% &7- %vprac_opponent_head% &c%vprac_opponent_round_score%"
+                ),
+                "scoreboard.match-multiround.lines", Set.of(
+                        "&fⓘ Score: &b%vprac_round_score% &8- &c%vprac_opponent_round_score%",
+                        "%vprac_player_head% &b%vprac_round_score% &7- %vprac_opponent_head% &c%vprac_opponent_round_score%"
+                )
+        );
+        Map<String, String> replacements = Map.of(
+                "scoreboard.match.lines", "&7ⓘ %vprac_player_head% &b%vprac_round_score% &7- %vprac_opponent_head% &c%vprac_opponent_round_score%",
+                "scoreboard.match-multiround.lines", "&7ⓘ %vprac_player_head% &b%vprac_round_score% &7- %vprac_opponent_head% &c%vprac_opponent_round_score%"
+        );
+        for (String path : paths) {
+            List<String> lines = getConfig().getStringList(path);
+            boolean sectionChanged = false;
+            for (int i = 0; i < lines.size(); i++) {
+                String line = lines.get(i);
+                if (oldDefaults.get(path).contains(line)) {
+                    lines.set(i, replacements.get(path));
+                    sectionChanged = true;
+                    continue;
+                }
+                // Keep owner-customized score formatting, but always put the requested info
+                // marker immediately before the native head objects when both are present.
+                if (line.contains("%vprac_player_head%") && line.contains("%vprac_opponent_head%")
+                        && !line.contains("ⓘ") && !line.contains("🛈")) {
+                    lines.set(i, "&7ⓘ " + line);
+                    sectionChanged = true;
+                }
+            }
+            if (sectionChanged) {
+                getConfig().set(path, lines);
+                changed = true;
+            }
+        }
+        if (changed) saveConfig();
     }
 
     /** Updates only the old bundled scoreboard branding in existing configs, preserving custom values. */
@@ -496,6 +603,23 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         mergeConfigSectionFromDefaults("respawn");
     }
 
+    private void mergeConfigValueFromDefaults(String path) {
+        File configFile = new File(getDataFolder(), "config.yml");
+        try (InputStreamReader reader = new InputStreamReader(getResource("config.yml"), StandardCharsets.UTF_8)) {
+            YamlConfiguration shipped = YamlConfiguration.loadConfiguration(reader);
+            YamlConfiguration existing = YamlConfiguration.loadConfiguration(configFile);
+            if (!existing.contains(path) && shipped.contains(path)) {
+                existing.set(path, shipped.get(path));
+                existing.setComments(path, shipped.getComments(path));
+                existing.setInlineComments(path, shipped.getInlineComments(path));
+                existing.save(configFile);
+                reloadConfig();
+            }
+        } catch (Exception exception) {
+            getLogger().warning("Could not merge " + path + " default into config.yml: " + exception.getMessage());
+        }
+    }
+
     private void mergeConfigSectionFromDefaults(String root) {
         File configFile = new File(getDataFolder(), "config.yml");
         try (InputStreamReader reader = new InputStreamReader(getResource("config.yml"), StandardCharsets.UTF_8)) {
@@ -579,6 +703,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
 
     @Override
     public void onDisable() {
+        if (customKitManager != null) customKitManager.shutdown();
         if (practiceMenuManager != null) practiceMenuManager.shutdown();
         if (leaderboardManager != null) leaderboardManager.shutdown();
         if (tournamentManager != null) tournamentManager.shutdown();
@@ -587,6 +712,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         if (matchSpectatorManager != null) matchSpectatorManager.shutdown();
         if (matchReportManager != null) matchReportManager.shutdown();
         if (playerPreferencesManager != null) playerPreferencesManager.shutdown();
+        if (belowNameHealthManager != null) belowNameHealthManager.shutdown();
         if (matchVisibilityManager != null) matchVisibilityManager.restoreAll();
         if (placeholderExpansion != null) placeholderExpansion.unregister();
         if (coinsExpansion != null) coinsExpansion.unregister();
@@ -638,6 +764,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
 
     public KitManager getKitManager() { return kitManager; }
     public KitProfileManager getKitProfileManager() { return kitProfileManager; }
+    public CustomKitManager getCustomKitManager() { return customKitManager; }
     public KitRulesManager getKitRulesManager() { return kitRulesManager; }
     public ArenaManager getArenaManager() { return arenaManager; }
     public PracticeMenuManager getPracticeMenuManager() { return practiceMenuManager; }
@@ -653,6 +780,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
     public MatchSpectatorManager getMatchSpectatorManager() { return matchSpectatorManager; }
     public MatchReportManager getMatchReportManager() { return matchReportManager; }
     public TournamentManager getTournamentManager() { return tournamentManager; }
+    ArenaMenuManager getArenaMenuManager() { return arenaMenuManager; }
     public Set<UUID> getSpectatorPacketUsers() { return spectatorPacketUsers; }
 
     /** Practice menus are unavailable to active fighters and admins currently creating a kit. */
@@ -747,6 +875,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onQuit(PlayerQuitEvent event) {
         UUID uuid = event.getPlayer().getUniqueId();
+        partyChatMode.remove(uuid);
         if (playerPreferencesManager != null) playerPreferencesManager.handleQuit(event.getPlayer());
         lastPacketUse.remove(uuid);
         lastDialogOpen.remove(uuid);
@@ -778,6 +907,12 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         ItemStack held = event.getItem() != null ? event.getItem() : player.getInventory().getItemInMainHand();
         Action action = event.getAction();
         boolean rightClick = action == Action.RIGHT_CLICK_AIR || action == Action.RIGHT_CLICK_BLOCK;
+
+        if (rightClick && isPlayAgainItem(held)) {
+            event.setCancelled(true);
+            queueManager.usePlayAgain(player);
+            return;
+        }
 
         if (rightClick && specialItemType(held) != null) {
             event.setCancelled(true);
@@ -853,12 +988,16 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
             event.setCancelled(true);
             return;
         }
+        if (isPlayAgainItem(held)) {
+            event.setCancelled(true);
+            queueManager.usePlayAgain(player);
+            return;
+        }
         if (isSpectatorTrackerItem(held) && (partyMatchManager.isEliminatedSpectator(player.getUniqueId())
                 || matchSpectatorManager.isSpectating(player.getUniqueId()))) {
             event.setCancelled(true);
             if (partyMatchManager.isEliminatedSpectator(player.getUniqueId())) partyMatchManager.openSpectatorTracker(player);
-            else matchSpectatorManager.openTracker(player);
-            return;
+            else matchSpectatorManager.openTracker(player);            return;
         }
         if (isSpectatorLeaveItem(held) && partyMatchManager.isEliminatedSpectator(player.getUniqueId())) {
             event.setCancelled(true);
@@ -912,6 +1051,10 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
     private String specialItemType(ItemStack item) {
         if (item == null || !item.hasItemMeta()) return null;
         return item.getItemMeta().getPersistentDataContainer().get(specialItemKey, PersistentDataType.STRING);
+    }
+
+    public ItemStack createSpecialItemForKit(String type, int amount) {
+        return createSpecialItem(type, amount);
     }
 
     private ItemStack createSpecialItem(String type, int amount) {
@@ -1025,7 +1168,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         boolean saved = arenaManager.setBedVoidRegion(state.arenaId(), state.firstCorner(), clicked);
         bedVoidSetupStates.remove(uuid);
         removeBedVoidWands(player);
-        if (saved) Texts.send(player, "Void selection done. Run /varena enablebedfight " + state.arenaId() + " after confirming the beds and arena are ready.");
+        if (saved) Texts.send(player, "Void selection done. Run /nx admin arenas bedfight enable " + state.arenaId() + " after confirming the beds and arena are ready.");
         else Texts.send(player, "Could not save void selection. Ensure the arena exists and is not in use, copying, or recovering.");
     }
 
@@ -1070,14 +1213,44 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         if (!key.namespace().equals("vprac")) return;
         if (!(event.getCommonConnection() instanceof PlayerGameConnection connection)) return;
         Player player = connection.getPlayer();
+        if (customKitManager != null && customKitManager.handleCustomClick(event, player)) return;
         if (tournamentManager != null && tournamentManager.handleCustomClick(event, player)) return;
         if (duelManager != null && duelManager.handleCustomClick(event, player)) return;
         if (partyManager != null && partyManager.handleCustomClick(event, player)) return;
         if (playerPreferencesManager != null && playerPreferencesManager.handleCustomClick(event, player)) return;
         if (leaderboardHologramManager != null && leaderboardHologramManager.handleCustomClick(event, player)) return;
         if (leaderboardManager != null && leaderboardManager.handleCustomClick(event, player)) return;
+        if (key.value().startsWith("queue/page/")) {
+            String rawPage = key.value().substring("queue/page/".length());
+            int requestedPage;
+            try {
+                requestedPage = Integer.parseInt(rawPage);
+            } catch (NumberFormatException exception) {
+                return;
+            }
+            int pageCount = queueDialogPageCount();
+            if (requestedPage < 1 || requestedPage > pageCount) return;
+            openQueueDialog(player, false, requestedPage);
+            return;
+        }
+        if (key.value().startsWith("queue/kit/")) {
+            String action = key.value().substring("queue/kit/".length());
+            int separator = action.indexOf('/');
+            if (separator <= 0 || separator == action.length() - 1) return;
+            int page;
+            try {
+                page = Integer.parseInt(action.substring(0, separator));
+            } catch (NumberFormatException exception) {
+                return;
+            }
+            String kitId = action.substring(separator + 1).toLowerCase(Locale.ROOT);
+            if (page < 1 || page > queueDialogPageCount() || !kitManager.exists(kitId)) return;
+            queueManager.toggle(player, kitId, page);
+            return;
+        }
         if (!key.value().startsWith("queue/")) return;
 
+        // Keep handling older queue click identifiers while an old dialog is still open.
         String kitId = key.value().substring("queue/".length()).toLowerCase(Locale.ROOT);
         if (!kitManager.exists(kitId)) return;
         queueManager.toggle(player, kitId);
@@ -1087,30 +1260,58 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         openQueueDialog(player, true);
     }
 
-    /** Opens a native, no-mod queue dialog. Each queue name is a real clickable text component
-     * inside the body; per-kit action buttons are intentionally not created. */
+    /** Opens a native queue dialog. Six kit entries are shown per page; page links are clickable body text. */
     public void openQueueDialog(Player player, boolean playOpenSound) {
+        openQueueDialog(player, playOpenSound, 1);
+    }
+
+    public void openQueueDialog(Player player, boolean playOpenSound, int requestedPage) {
         if (player == null || !player.isOnline()) return;
         if (playOpenSound && (playerPreferencesManager == null || playerPreferencesManager.areSoundsEnabled(player.getUniqueId()))) {
             player.playSound(player.getLocation(), org.bukkit.Sound.BLOCK_FENCE_GATE_OPEN, 1.0f, 1.0f);
         }
 
         List<String> kitIds = kitManager.getKitIds();
-        List<DialogBody> body = new ArrayList<>();
-        body.add(DialogBody.plainMessage(
-                Component.text("Select a kit queue. Click the aqua kit name to join or leave it.", NamedTextColor.GRAY), 360));
+        int pageCount = queueDialogPageCount(kitIds.size());
+        int page = Math.max(1, Math.min(pageCount, requestedPage));
+        int startIndex = (page - 1) * QUEUE_DIALOG_KITS_PER_PAGE;
+        int endIndex = Math.min(kitIds.size(), startIndex + QUEUE_DIALOG_KITS_PER_PAGE);
 
-        // Queue entries are clickable text inside the dialog body, not ActionButtons.
-        // Minecraft 1.21.6+ supports click events on text components inside dialog bodies.
-        // Keep the icon and queue count in the body so no duplicate kit buttons are shown below.
-        for (String id : kitIds) {
+        if (kitIds.size() > QUEUE_DIALOG_KITS_PER_PAGE * QUEUE_DIALOG_MAX_PAGES && !queueDialogOverflowWarned) {
+            queueDialogOverflowWarned = true;
+            getLogger().warning("The queue dialog supports up to " + (QUEUE_DIALOG_KITS_PER_PAGE * QUEUE_DIALOG_MAX_PAGES)
+                    + " kits (" + QUEUE_DIALOG_MAX_PAGES + " pages x " + QUEUE_DIALOG_KITS_PER_PAGE
+                    + "). Extra kits are not displayed in the queue dialog.");
+        }
+
+        List<DialogBody> body = new ArrayList<>();
+        if (pageCount > 1) {
+            Component pageLinks = Component.empty();
+            for (int pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+                if (pageNumber > 1) pageLinks = pageLinks.append(Component.text("  -  ", NamedTextColor.GRAY));
+                String pageLabel = queueDialogPageName(pageNumber);
+                Component clickablePage = net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
+                        .legacyAmpersand().deserialize(pageLabel)
+                        .clickEvent(ClickEvent.custom(
+                                Key.key("vprac", "queue/page/" + pageNumber),
+                                BinaryTagHolder.binaryTagHolder("{}")))
+                        .hoverEvent(HoverEvent.showText(Component.text("Open " + stripColorCodes(pageLabel), NamedTextColor.GRAY)));
+                pageLinks = pageLinks.append(clickablePage);
+            }
+            body.add(DialogBody.plainMessage(pageLinks, 360));
+        }
+        body.add(DialogBody.plainMessage(
+                Component.text("Select a kit queue. Click the kit name to join or leave it.", NamedTextColor.GRAY), 360));
+
+        // Keep all six (or fewer) current-page kit entries as clickable text, not ActionButtons.
+        for (int index = startIndex; index < endIndex; index++) {
+            String id = kitIds.get(index);
             boolean selected = queueManager.isQueued(player.getUniqueId(), id);
-            Key actionKey = Key.key("vprac", "queue/" + id);
+            Key actionKey = Key.key("vprac", "queue/kit/" + page + "/" + id);
             Component clickableName = Component.text(
                             kitManager.getDisplayName(id) + " Queue", NamedTextColor.AQUA)
                     .clickEvent(ClickEvent.custom(actionKey, BinaryTagHolder.binaryTagHolder("{}")))
-                    .hoverEvent(HoverEvent.showText(Component.text(
-                            selected ? "Click to leave this queue." : "Click to join this queue.", NamedTextColor.GRAY)));
+                    .hoverEvent(HoverEvent.showText(buildQueueKitHover(player, id, selected)));
 
             Component rowText = clickableName.append(
                     Component.text("  ·  " + queueManager.count(id) + " queued", NamedTextColor.GRAY));
@@ -1118,15 +1319,12 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                 rowText = rowText.append(Component.text("  ✔", NamedTextColor.GREEN));
             }
 
-            ItemStack icon = new ItemStack(kitManager.getIconMaterial(id));
+            ItemStack icon = ItemTooltips.hideWeaponAttributes(new ItemStack(kitManager.getIconMaterial(id)));
             body.add(DialogBody.item(icon, DialogBody.plainMessage(rowText, 340),
                     true, true, 24, 24));
         }
 
-        // Keep only a single Close control in the footer. Queue membership is changed by
-        // clicking the aqua text above; the old per-kit footer buttons are deliberately removed.
         ActionButton closeButton = ActionButton.builder(Component.text("Close", NamedTextColor.GRAY)).build();
-
         Dialog dialog = Dialog.create(builder -> builder.empty()
                 .base(DialogBase.builder(Component.text("Queues", NamedTextColor.AQUA))
                         .body(body)
@@ -1137,6 +1335,73 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                 .type(DialogType.notice(closeButton)));
 
         player.showDialog(dialog);
+    }
+
+    private Component buildQueueKitHover(Player viewer, String kitId, boolean selected) {
+        List<String> lines = getConfig().getStringList("queue-menu.kit-hover-lines");
+        if (lines.isEmpty()) {
+            lines = List.of(
+                    "&bPlaying: &f%kitname_playing%", "", "&b&lBest Win Streaks:",
+                    "&b1. &7%player_name% &b- %kitname_bestwinstreak%",
+                    "&b2. &7%player_name% &b- %kitname_bestwinstreak%",
+                    "&b3. &7%player_name% &b- %kitname_bestwinstreak%",
+                    "&b&lYour Win Streak&b: &f%player_kitname_winstreak%", "",
+                    "&bClick to %queue_action% this queue");
+        }
+        List<LeaderboardManager.StreakEntry> top = leaderboardManager == null
+                ? List.of() : leaderboardManager.topKillstreaks(kitId, 3);
+        LeaderboardManager.KitStats ownStats = leaderboardManager == null
+                ? new LeaderboardManager.KitStats(0, 0, 0, 0)
+                : leaderboardManager.getPlayerKitStats(viewer.getUniqueId(), kitId);
+        String kitName = kitManager.getDisplayName(kitId);
+        String action = selected ? "leave" : "join";
+        Component result = Component.empty();
+        for (int lineIndex = 0; lineIndex < lines.size(); lineIndex++) {
+            if (lineIndex > 0) result = result.append(Component.newline());
+            String line = lines.get(lineIndex);
+            int streakPosition = -1;
+            for (int position = 1; position <= 3; position++) {
+                if (line.contains(position + ".")) { streakPosition = position - 1; break; }
+            }
+            String topName = streakPosition >= 0 && streakPosition < top.size()
+                    ? top.get(streakPosition).name() : "---";
+            String topStreak = streakPosition >= 0 && streakPosition < top.size()
+                    ? Integer.toString(top.get(streakPosition).bestKillstreak()) : "0";
+            String rendered = line
+                    .replace("%kitname_playing%", Integer.toString(queueManager.playingCount(kitId)))
+                    .replace("%player_name%", topName)
+                    .replace("%kitname_bestwinstreak%", topStreak)
+                    .replace("%player_kitname_winstreak%", Integer.toString(ownStats.currentKillstreak()))
+                    // Retain the previous token names as aliases for existing server configs.
+                    .replace("%kitname_bestkillstreak%", topStreak)
+                    .replace("%player_kitname_currentstreak%", Integer.toString(ownStats.currentKillstreak()))
+                    .replace("%queue_action%", action)
+                    .replace("%kitname%", kitName);
+            result = result.append(Texts.component(rendered));
+        }
+        return result;
+    }
+
+    private int queueDialogPageCount() {
+        return queueDialogPageCount(kitManager == null ? 0 : kitManager.getKitIds().size());
+    }
+
+    public int queueDialogPageCount(int kitCount) {
+        int calculated = Math.max(1, (kitCount + QUEUE_DIALOG_KITS_PER_PAGE - 1) / QUEUE_DIALOG_KITS_PER_PAGE);
+        return Math.min(QUEUE_DIALOG_MAX_PAGES, calculated);
+    }
+
+    public String queueDialogPageName(int pageNumber) {
+        List<String> configuredNames = getConfig().getStringList("queue-menu.page-names");
+        if (pageNumber > 0 && pageNumber <= configuredNames.size()) {
+            String name = configuredNames.get(pageNumber - 1);
+            if (name != null && !name.isBlank()) return name;
+        }
+        return "&bPage " + pageNumber;
+    }
+
+    private String stripColorCodes(String text) {
+        return org.bukkit.ChatColor.stripColor(org.bukkit.ChatColor.translateAlternateColorCodes('&', text));
     }
 
     public Location getLobbySpawn() {
@@ -1152,7 +1417,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                 (float) getConfig().getDouble("lobby-spawn.pitch"));
     }
 
-    private boolean handleSetLobbyCommand(CommandSender sender) {
+    boolean handleSetLobbyCommand(CommandSender sender) {
         if (!(sender instanceof Player player)) {
             Texts.send(sender, "This command can only be used by a player.");
             return true;
@@ -1188,9 +1453,11 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                     "&7Click to configure this kit's rules.",
                     "&7Build: " + stateText(kitRulesManager.enabled(id, KitRulesManager.Rule.BUILD)),
                     "&7Destroy: " + stateText(kitRulesManager.enabled(id, KitRulesManager.Rule.DESTROY)),
+                    "&7Destroy map: " + stateText(kitRulesManager.enabled(id, KitRulesManager.Rule.DESTROY_MAP)),
                     "&7Crafting: " + stateText(kitRulesManager.enabled(id, KitRulesManager.Rule.CRAFTING)),
                     "&7Health regeneration: " + stateText(kitRulesManager.enabled(id, KitRulesManager.Rule.HEALTH_REGEN)),
                     "&7Unlimited hunger: " + stateText(kitRulesManager.enabled(id, KitRulesManager.Rule.UNLIMITED_HUNGER)),
+                    "&7Show hearts: " + stateText(kitRulesManager.enabled(id, KitRulesManager.Rule.SHOW_HEARTS)),
                     "&7Rounds to win: &e" + kitRulesManager.roundsToWin(id)
             )));
             holder.mapKitSlot(slot, id);
@@ -1216,7 +1483,9 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         inventory.setItem(10, menuItem(Material.BOOK, "&e&lGeneral Rules", List.of("&7Build, block and survival settings.")));
         inventory.setItem(11, ruleMenuItem(kitId, KitRulesManager.Rule.BUILD, Material.BRICKS, "Build / Place blocks"));
         inventory.setItem(13, ruleMenuItem(kitId, KitRulesManager.Rule.DESTROY, Material.IRON_PICKAXE, "Destroy / Break blocks"));
+        inventory.setItem(14, ruleMenuItem(kitId, KitRulesManager.Rule.DESTROY_MAP, Material.NETHERITE_PICKAXE, "Destroy map blocks"));
         inventory.setItem(15, ruleMenuItem(kitId, KitRulesManager.Rule.CRAFTING, Material.CRAFTING_TABLE, "Crafting"));
+        inventory.setItem(17, ruleMenuItem(kitId, KitRulesManager.Rule.SHOW_HEARTS, Material.RED_DYE, "Show Hearts Below Names"));
         inventory.setItem(20, ruleMenuItem(kitId, KitRulesManager.Rule.HEALTH_REGEN, Material.GOLDEN_APPLE, "Natural heart regeneration"));
         inventory.setItem(22, ruleMenuItem(kitId, KitRulesManager.Rule.UNLIMITED_HUNGER, Material.COOKED_BEEF, "Unlimited hunger"));
         inventory.setItem(24, roundsMenuItem(kitId));
@@ -1387,7 +1656,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
             meta.lore(lines);
         }
         item.setItemMeta(meta);
-        return item;
+        return ItemTooltips.hideWeaponAttributes(item);
     }
 
     private void handleKitMenuClick(Player player, KitMenuHolder holder, int slot, ClickType clickType) {
@@ -1490,7 +1759,9 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
             KitRulesManager.Rule rule = switch (slot) {
                 case 11 -> KitRulesManager.Rule.BUILD;
                 case 13 -> KitRulesManager.Rule.DESTROY;
+                case 14 -> KitRulesManager.Rule.DESTROY_MAP;
                 case 15 -> KitRulesManager.Rule.CRAFTING;
+                case 17 -> KitRulesManager.Rule.SHOW_HEARTS;
                 case 20 -> KitRulesManager.Rule.HEALTH_REGEN;
                 case 22 -> KitRulesManager.Rule.UNLIMITED_HUNGER;
                 case 26 -> KitRulesManager.Rule.FALL_DAMAGE;
@@ -1573,6 +1844,14 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
 
     public void giveLobbyItems(Player player) {
         spectatorPacketUsers.remove(player.getUniqueId());
+        Location configuredLobby = getLobbySpawn();
+        if (configuredLobby != null && configuredLobby.getWorld() != null
+                && configuredLobby.getWorld().getUID().equals(player.getWorld().getUID())
+                && (queueManager == null || !queueManager.isInMatch(player.getUniqueId()))) {
+            player.setFoodLevel(20);
+            player.setSaturation(20.0f);
+            player.setExhaustion(0.0f);
+        }
         if (tournamentManager != null) {
             tournamentManager.clearTournamentItems(player);
             if (tournamentManager.isRegistered(player.getUniqueId())) {
@@ -1591,6 +1870,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         giveLeaderboardItem(player);
         giveSettingsItem(player);
         giveEditKitBook(player);
+        refreshPlayAgainItem(player);
         if (playerPreferencesManager != null) {
             playerPreferencesManager.refreshLobbyFlight(player);
             // Match cleanup can call this method just before the match manager releases its UUID mapping.
@@ -1598,6 +1878,56 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                 if (player.isOnline() && playerPreferencesManager != null) playerPreferencesManager.refreshLobbyFlight(player);
             });
         }
+    }
+
+    /** Removes only NexPractice's tagged Play Again paper, wherever it currently is. */
+    public void removePlayAgainItem(Player player) {
+        if (player == null) return;
+        removeTaggedInventoryItems(player, playAgainTypeKey);
+    }
+
+    private boolean isPlayAgainItem(ItemStack item) {
+        if (item == null || item.getType() != Material.PAPER || !item.hasItemMeta()) return false;
+        String type = item.getItemMeta().getPersistentDataContainer().get(playAgainTypeKey, PersistentDataType.STRING);
+        return "queue".equals(type) || "duel".equals(type);
+    }
+
+    private void refreshPlayAgainItem(Player player) {
+        removePlayAgainItem(player);
+        if (queueManager == null) return;
+        QueueManager.ReplayState replay = queueManager.getReplayState(player.getUniqueId());
+        if (replay == null) return;
+
+        // Slot 2 is reserved for Play Again. If the administrator configured the queue sword
+        // in that slot, move the queue sword into another free hotbar slot before placing the paper.
+        ItemStack slotTwo = player.getInventory().getItem(1);
+        if (isQueueTool(slotTwo)) {
+            int replacementSlot = -1;
+            for (int slot = 0; slot < 9; slot++) {
+                if (slot != 1 && player.getInventory().getItem(slot) == null) {
+                    replacementSlot = slot;
+                    break;
+                }
+            }
+            if (replacementSlot >= 0) player.getInventory().setItem(replacementSlot, slotTwo);
+            else removeQueueItem(player);
+        }
+
+        ItemStack paper = new ItemStack(Material.PAPER);
+        ItemMeta meta = paper.getItemMeta();
+        meta.displayName(Texts.component("&6Play Again"));
+        if (replay.type() == QueueManager.ReplayType.QUEUE) {
+            meta.lore(Texts.nonItalicLore(List.of(Texts.component("&7Right-click to queue for your last kit."))));
+            meta.getPersistentDataContainer().set(playAgainTypeKey, PersistentDataType.STRING, "queue");
+            meta.getPersistentDataContainer().set(playAgainValueKey, PersistentDataType.STRING, replay.kitId());
+        } else {
+            meta.lore(Texts.nonItalicLore(List.of(Texts.component("&7Right-click to duel your last opponent."))));
+            meta.getPersistentDataContainer().set(playAgainTypeKey, PersistentDataType.STRING, "duel");
+            meta.getPersistentDataContainer().set(playAgainValueKey, PersistentDataType.STRING,
+                    replay.opponentId() == null ? "" : replay.opponentId().toString());
+        }
+        paper.setItemMeta(meta);
+        player.getInventory().setItem(1, paper);
     }
 
     private void givePartyItem(Player player) {
@@ -1616,7 +1946,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         removeTaggedInventoryItems(player, leaderboardToolKey);
         ItemStack item = new ItemStack(Material.OAK_SIGN);
         ItemMeta meta = item.getItemMeta();
-        meta.displayName(Texts.component("&6Leaderboards"));
+        meta.displayName(Texts.component("&6Leaderboards&7(Right Click)"));
         meta.lore(Texts.nonItalicLore(List.of(Texts.component("&7View per-kit Top 10 rankings."), Texts.component("&7Right-click to open."))));
         meta.getPersistentDataContainer().set(leaderboardToolKey, PersistentDataType.BYTE, (byte) 1);
         item.setItemMeta(meta);
@@ -1628,7 +1958,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         removeTaggedInventoryItems(player, settingsToolKey);
         ItemStack item = new ItemStack(Material.CRAFTING_TABLE);
         ItemMeta meta = item.getItemMeta();
-        meta.displayName(Texts.component("&8Settings"));
+        meta.displayName(Texts.component("&8Settings&7(Right Click)"));
         meta.lore(Texts.nonItalicLore(List.of(Texts.component("&7Personal settings."), Texts.component("&7Right-click to open."))));
         meta.getPersistentDataContainer().set(settingsToolKey, PersistentDataType.BYTE, (byte) 1);
         item.setItemMeta(meta);
@@ -1666,8 +1996,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
 
         ItemStack barrier = new ItemStack(Material.BARRIER);
         ItemMeta barrierMeta = barrier.getItemMeta();
-        barrierMeta.displayName(Texts.component("&4Leave Party"));
-        barrierMeta.lore(Texts.nonItalicLore(List.of(Texts.component("&7Leave the party and return to the lobby."))));
+        barrierMeta.displayName(Texts.component("&4Leave Party"));        barrierMeta.lore(Texts.nonItalicLore(List.of(Texts.component("&7Leave the party and return to the lobby."))));
         barrierMeta.getPersistentDataContainer().set(spectatorLeaveKey, PersistentDataType.BYTE, (byte) 1);
         barrier.setItemMeta(barrierMeta);
         inventory.setItem(8, barrier);
@@ -1721,7 +2050,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
     public boolean isLobbyItem(ItemStack item) {
         return isQueueTool(item) || isEditKitBook(item) || isPartyTool(item) || isSettingsTool(item)
                 || isLeaderboardTool(item) || isArenaWand(item) || isSpectatorTrackerItem(item)
-                || isSpectatorLeaveItem(item) || isSpectatorStopItem(item)
+                || isSpectatorLeaveItem(item) || isSpectatorStopItem(item) || isPlayAgainItem(item)
                 || (tournamentManager != null && tournamentManager.isTournamentItem(item));
     }
 
@@ -2000,7 +2329,26 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                 return;
             }
         }
-        if (!kitRulesManager.enabled(context.kitId(), KitRulesManager.Rule.DESTROY)) event.setCancelled(true);
+        if (!kitRuleEnabled(uuid, context.kitId(), KitRulesManager.Rule.DESTROY)) {
+            event.setCancelled(true);
+            return;
+        }
+        // Destroy Map is an additional permission for original arena blocks. The base Destroy
+        // flag must also be enabled; otherwise block breaking remains disabled entirely.
+        if (kitRuleEnabled(uuid, context.kitId(), KitRulesManager.Rule.DESTROY_MAP)) return;
+
+        Object matchIdentity = activeMatchIdentity(uuid);
+        boolean bedfight = (bedMatch != null && bedMatch.bedfight()) || isPartySplitBedfight(partyBedMatch);
+        if (bedfight && isInsideBedfightBreakZone(context.arena(), block.getLocation())) {
+            // Bedfight allows clearing the configured bed-defense area, including original map blocks.
+            // The zone starts at bed height and extends upward only; it never includes blocks below.
+            return;
+        }
+
+        PlacedBlockMarker marker = placedBlocksByMatch.get(blockKey(block.getLocation()));
+        if (matchIdentity == null || marker == null || marker.matchIdentity != matchIdentity) {
+            event.setCancelled(true);
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -2051,12 +2399,12 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
             event.setCancelled(true);
             return;
         }
-        if (!kitRulesManager.enabled(context.kitId(), KitRulesManager.Rule.BUILD)) {
+        if (!kitRuleEnabled(uuid, context.kitId(), KitRulesManager.Rule.BUILD)) {
             event.setCancelled(true);
             return;
         }
         Object matchIdentity = activeMatchIdentity(uuid);
-        if (matchIdentity != null && placed.getType() != Material.TNT) {
+        if (matchIdentity != null) {
             Location placedLocation = placed.getLocation().clone();
             Material expectedType = placed.getType();
             String placedKey = blockKey(placedLocation);
@@ -2069,13 +2417,14 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                 }
             });
         }
-        if (placed.getType() == Material.TNT && kitRulesManager.enabled(context.kitId(), KitRulesManager.Rule.AUTO_TNT_IGNITION)) {
-            int fuseSeconds = kitRulesManager.tntIgnitionSeconds(context.kitId());
+        if (placed.getType() == Material.TNT && kitRuleEnabled(uuid, context.kitId(), KitRulesManager.Rule.AUTO_TNT_IGNITION)) {
+            int fuseSeconds = kitTntIgnitionSeconds(uuid, context.kitId());
             Location tntLocation = placed.getLocation().clone();
             Bukkit.getScheduler().runTaskLater(this, () -> {
                 World world = tntLocation.getWorld();
                 if (world == null || world.getBlockAt(tntLocation).getType() != Material.TNT) return;
                 world.getBlockAt(tntLocation).setType(Material.AIR, false);
+                placedBlocksByMatch.remove(blockKey(tntLocation));
                 TNTPrimed primed = world.spawn(tntLocation.clone().add(0.5, 0.0, 0.5), TNTPrimed.class);
                 primed.setSource(player);
                 primed.setFuseTicks(Math.max(1, fuseSeconds * 20));
@@ -2123,6 +2472,47 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
     private boolean isPartySplitBedfight(PartyMatch match) {
         return match != null && match.mode() == PartyMatch.Mode.SPLIT
                 && match.arena() != null && match.arena().bedfightEnabled();
+    }
+
+    /**
+     * Returns whether a block is in the Bedfight bed-defense break zone. The zone is a
+     * horizontal circle around either configured bed, from the bed's Y level upward only.
+     */
+    private boolean isInsideBedfightBreakZone(ArenaData arena, Location blockLocation) {
+        if (arena == null || blockLocation == null || blockLocation.getWorld() == null) return false;
+        int radius = Math.max(0, Math.min(32, getConfig().getInt("bedfight.block-break-radius", 4)));
+        int blockY = blockLocation.getBlockY();
+        int radiusSquared = radius * radius;
+        for (Location bed : new Location[]{arena.bedA(), arena.bedB()}) {
+            if (bed == null || bed.getWorld() == null
+                    || !bed.getWorld().getName().equals(blockLocation.getWorld().getName())) continue;
+            int verticalOffset = blockY - bed.getBlockY();
+            if (verticalOffset < 0 || verticalOffset > radius) continue;
+            int dx = blockLocation.getBlockX() - bed.getBlockX();
+            int dz = blockLocation.getBlockZ() - bed.getBlockZ();
+            if ((dx * dx) + (dz * dz) <= radiusSquared) return true;
+        }
+        return false;
+    }
+
+    private boolean isBedfightMatch(Object matchIdentity) {
+        if (matchIdentity instanceof Match match) return match.bedfight();
+        return matchIdentity instanceof PartyMatch partyMatch && isPartySplitBedfight(partyMatch);
+    }
+
+    /** Finds the active match instance whose copied arena contains this location. */
+    private ActiveMatchAt activeMatchAt(Location location) {
+        if (location == null || location.getWorld() == null) return null;
+        for (Player participant : Bukkit.getOnlinePlayers()) {
+            UUID participantId = participant.getUniqueId();
+            Object identity = activeMatchIdentity(participantId);
+            if (identity == null) continue;
+            MatchContext context = activeMatchContext(participantId);
+            if (context == null || !context.onArena()
+                    || context.arena() == null || !context.arena().contains(location)) continue;
+            return new ActiveMatchAt(identity, context);
+        }
+        return null;
     }
 
     /** Returns 0 for configured bed A, 1 for configured bed B, or -1 for any other location. */
@@ -2189,10 +2579,10 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         Texts.send(player, "Both beds placed. Saving them into the arena baseline snapshot...");
         boolean started = arenaManager.refreshSnapshotPreservingSettings(setup.arenaId(), success -> {
             if (!player.isOnline()) return;
-            if (success) Texts.send(player, "Bedwars setup done. Next set the void with /varena bedsetvoid " + setup.arenaId() + " and enable it using /varena enablebedfight " + setup.arenaId() + ".");
-            else Texts.send(player, "Bed positions were stored, but the snapshot refresh failed. Check console and try /varena bedsetup " + setup.arenaId() + " again after recovery finishes.");
+            if (success) Texts.send(player, "Bedwars setup done. Next set the void with /nx admin arenas bedfight setvoid " + setup.arenaId() + " and enable it using /nx admin arenas bedfight enable " + setup.arenaId() + ".");
+            else Texts.send(player, "Bed positions were stored, but the snapshot refresh failed. Check console and try /nx admin arenas bedfight setup " + setup.arenaId() + " again after recovery finishes.");
         });
-        if (!started) Texts.send(player, "Could not update the arena snapshot now. Finish any arena copy/recovery operation and repeat /varena bedsetup " + setup.arenaId() + ".");
+        if (!started) Texts.send(player, "Could not update the arena snapshot now. Finish any arena copy/recovery operation and repeat /nx admin arenas bedfight setup " + setup.arenaId() + ".");
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -2203,8 +2593,8 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
             MatchContext context = activeMatchContext(participant.getUniqueId());
             if (context == null || !context.onArena() || context.countdown() || context.finishing()
                     || !context.arena().contains(at)
-                    || !kitRulesManager.enabled(context.kitId(), KitRulesManager.Rule.AUTO_CREEPER_IGNITION)) continue;
-            int seconds = kitRulesManager.creeperIgnitionSeconds(context.kitId());
+                    || !kitRuleEnabled(participant.getUniqueId(), context.kitId(), KitRulesManager.Rule.AUTO_CREEPER_IGNITION)) continue;
+            int seconds = kitCreeperIgnitionSeconds(participant.getUniqueId(), context.kitId());
             Bukkit.getScheduler().runTaskLater(this, () -> {
                 if (!creeper.isValid() || creeper.isDead()) return;
                 org.bukkit.attribute.AttributeInstance speed = creeper.getAttribute(Attribute.MOVEMENT_SPEED);
@@ -2236,8 +2626,11 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         if (shooter != null && context != null && context.onArena() && !context.finishing()
                 && !context.countdown() && context.arena().hasRegion()
                 && origin.getWorld().getName().equals(context.arena().regionWorld())) {
-            boolean mayBreakArenaBlocks = kitRulesManager.enabled(context.kitId(), KitRulesManager.Rule.DESTROY);
-            List<Block> chosen = selectFireballThreeByTwoBlocks(vanillaExplosionBlocks, origin, projectileDirection, context, matchIdentity, mayBreakArenaBlocks, shooter.getUniqueId());
+            boolean mayBreakArenaBlocks = kitRuleEnabled(shooter.getUniqueId(), context.kitId(), KitRulesManager.Rule.DESTROY);
+            boolean mayBreakMapBlocks = mayBreakArenaBlocks
+                    && kitRuleEnabled(shooter.getUniqueId(), context.kitId(), KitRulesManager.Rule.DESTROY_MAP);
+            List<Block> chosen = selectFireballThreeByTwoBlocks(vanillaExplosionBlocks, origin, projectileDirection,
+                    context, matchIdentity, mayBreakArenaBlocks, mayBreakMapBlocks, shooter.getUniqueId());
             event.blockList().addAll(chosen);
             if (!chosen.isEmpty()) {
                 Bukkit.getScheduler().runTask(this, () -> {
@@ -2268,10 +2661,13 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
     /** Selects a single wall-facing 3-wide by 2-high panel from the vanilla explosion candidates. */
     private List<Block> selectFireballThreeByTwoBlocks(List<Block> vanillaBlocks, Location origin, Vector direction,
                                                         MatchContext context, Object matchIdentity,
-                                                        boolean mayBreakArenaBlocks, UUID shooterId) {
+                                                        boolean mayBreakArenaBlocks, boolean mayBreakMapBlocks, UUID shooterId) {
         if (vanillaBlocks.isEmpty() || origin.getWorld() == null || context == null || matchIdentity == null) return List.of();
         PartyMatch partyBedMatch = partyMatchManager == null ? null : partyMatchManager.getActiveMatch(shooterId);
         boolean partyBedfight = partyBedMatch == matchIdentity && isPartySplitBedfight(partyBedMatch);
+        Match soloBedMatch = queueManager == null ? null : queueManager.getMatch(shooterId);
+        boolean soloBedfight = soloBedMatch == matchIdentity && soloBedMatch.bedfight();
+        boolean bedfight = partyBedfight || soloBedfight;
         if (direction.lengthSquared() < 1.0E-6) {
             Player nearestShooter = null;
             for (Player player : Bukkit.getOnlinePlayers()) {
@@ -2312,20 +2708,23 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                 String key = blockKey(candidate.getLocation());
                 if (!vanillaKeys.contains(key)) continue;
                 Location bedFoot = bedFootLocation(candidate);
-                if (partyBedfight) {
-                    // Party Split Bedfight fireballs may destroy only blocks placed during this
-                    // exact match. The configured beds and every other baseline/map block are
-                    // protected even when this kit allows ordinary block destruction.
-                    if (bedFoot != null && configuredPartyBedTeam(partyBedMatch, bedFoot) >= 0) continue;
-                    PlacedBlockMarker marker = placedBlocksByMatch.get(key);
-                    if (marker == null || marker.matchIdentity != matchIdentity) continue;
-                    selected.add(candidate);
+                if (partyBedfight && bedFoot != null
+                        && configuredPartyBedTeam(partyBedMatch, bedFoot) >= 0) {
+                    // Configured Party Split beds are broken manually, not by fireball panels.
                     continue;
                 }
-                if (!mayBreakArenaBlocks) {
-                    PlacedBlockMarker marker = placedBlocksByMatch.get(key);
-                    if (marker == null || marker.matchIdentity != matchIdentity) continue;
+                if (soloBedfight && bedFoot != null) {
+                    UUID bedOwner = soloBedMatch.bedOwnerAt(bedFoot);
+                    if (bedOwner != null && bedOwner.equals(shooterId)) continue;
                 }
+
+                PlacedBlockMarker marker = placedBlocksByMatch.get(key);
+                boolean placedDuringThisMatch = marker != null && marker.matchIdentity == matchIdentity;
+                boolean bedDefenseBlock = mayBreakArenaBlocks && bedfight
+                        && isInsideBedfightBreakZone(context.arena(), candidate.getLocation());
+                // Destroy allows player-placed blocks. Destroy Map additionally allows original
+                // arena blocks; Bedfight retains its bed-defense exception when configured.
+                if (!placedDuringThisMatch && !bedDefenseBlock && !mayBreakMapBlocks) continue;
                 selected.add(candidate);
             }
         }
@@ -2352,6 +2751,60 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
             if (matchIdentity != null) liveMatches.add(matchIdentity);
         }
         placedBlocksByMatch.entrySet().removeIf(entry -> !liveMatches.contains(entry.getValue().matchIdentity));
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void protectMatchArenaBlocksFromExplosions(EntityExplodeEvent event) {
+        if (event.getEntity().getPersistentDataContainer().has(specialProjectileKey, PersistentDataType.BYTE)
+                || event.blockList().isEmpty()) return;
+
+        UUID sourceId = explosionPlayerSource(event.getEntity());
+        for (Block exploded : new ArrayList<>(event.blockList())) {
+            ActiveMatchAt active = activeMatchAt(exploded.getLocation());
+            if (active == null) continue;
+            Object matchIdentity = active.identity();
+            MatchContext context = active.context();
+            if (context.countdown() || context.finishing()) {
+                event.blockList().remove(exploded);
+                continue;
+            }
+
+            Location bedFoot = bedFootLocation(exploded);
+            if (bedFoot != null && matchIdentity instanceof PartyMatch partyBedMatch
+                    && isPartySplitBedfight(partyBedMatch)
+                    && configuredPartyBedTeam(partyBedMatch, bedFoot) >= 0) {
+                // The dedicated Party Split bed handler below decides whether this is an
+                // enemy bed and whether the explosion source belongs to this match.
+                continue;
+            }
+            if (bedFoot != null && matchIdentity instanceof Match soloBedMatch && soloBedMatch.bedfight()) {
+                UUID bedOwner = soloBedMatch.bedOwnerAt(bedFoot);
+                if (bedOwner != null) {
+                    boolean sourceInThisMatch = sourceId != null
+                            && (sourceId.equals(soloBedMatch.first()) || sourceId.equals(soloBedMatch.second()));
+                    if (!sourceInThisMatch || bedOwner.equals(sourceId)) {
+                        event.blockList().remove(exploded);
+                    }
+                    continue;
+                }
+            }
+
+            PlacedBlockMarker marker = placedBlocksByMatch.get(blockKey(exploded.getLocation()));
+            boolean placedDuringThisMatch = marker != null && marker.matchIdentity == matchIdentity;
+            UUID ruleOwner = sourceId;
+            if (ruleOwner == null && matchIdentity instanceof Match soloMatch) ruleOwner = soloMatch.first();
+            boolean destroyEnabled = ruleOwner != null
+                    ? kitRuleEnabled(ruleOwner, context.kitId(), KitRulesManager.Rule.DESTROY)
+                    : kitRulesManager.enabled(context.kitId(), KitRulesManager.Rule.DESTROY);
+            boolean destroyMapEnabled = destroyEnabled && (ruleOwner != null
+                    ? kitRuleEnabled(ruleOwner, context.kitId(), KitRulesManager.Rule.DESTROY_MAP)
+                    : kitRulesManager.enabled(context.kitId(), KitRulesManager.Rule.DESTROY_MAP));
+            boolean bedDefenseBlock = destroyEnabled && isBedfightMatch(matchIdentity)
+                    && isInsideBedfightBreakZone(context.arena(), exploded.getLocation());
+            if (!placedDuringThisMatch && !bedDefenseBlock && !destroyMapEnabled) {
+                event.blockList().remove(exploded);
+            }
+        }
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -2476,14 +2929,14 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         if (!(event.getWhoClicked() instanceof Player player)) return;
         MatchContext context = activeMatchContext(player.getUniqueId());
         if (context != null && (context.countdown() || context.finishing()
-                || !kitRulesManager.enabled(context.kitId(), KitRulesManager.Rule.CRAFTING))) event.setCancelled(true);
+                || !kitRuleEnabled(player.getUniqueId(), context.kitId(), KitRulesManager.Rule.CRAFTING))) event.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onHealthRegain(EntityRegainHealthEvent event) {
         if (!(event.getEntity() instanceof Player player)) return;
         MatchContext context = activeMatchContext(player.getUniqueId());
-        if (context == null || kitRulesManager.enabled(context.kitId(), KitRulesManager.Rule.HEALTH_REGEN)) return;
+        if (context == null || kitRuleEnabled(player.getUniqueId(), context.kitId(), KitRulesManager.Rule.HEALTH_REGEN)) return;
         EntityRegainHealthEvent.RegainReason reason = event.getRegainReason();
         if (reason == EntityRegainHealthEvent.RegainReason.SATIATED
                 || reason == EntityRegainHealthEvent.RegainReason.REGEN) event.setCancelled(true);
@@ -2513,9 +2966,16 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
     public void onFoodChange(FoodLevelChangeEvent event) {
         if (!(event.getEntity() instanceof Player player)) return;
         MatchContext context = activeMatchContext(player.getUniqueId());
+        if (context == null && isPracticeLobbyPlayer(player)) {
+            event.setCancelled(true);
+            player.setFoodLevel(20);
+            player.setSaturation(20.0f);
+            player.setExhaustion(0.0f);
+            return;
+        }
         if (context == null || !context.onArena() || context.countdown() || context.finishing()) return;
 
-        if (!kitRulesManager.enabled(context.kitId(), KitRulesManager.Rule.UNLIMITED_HUNGER)) {
+        if (!kitRuleEnabled(player.getUniqueId(), context.kitId(), KitRulesManager.Rule.UNLIMITED_HUNGER)) {
             // PEACEFUL difficulty normally disables hunger loss. Prevent peaceful's automatic
             // food refill in that case; food-item events remain allowed.
             if (player.getWorld().getDifficulty() == org.bukkit.Difficulty.PEACEFUL) {
@@ -2536,11 +2996,61 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         player.setSaturation(20.0f);
         player.setExhaustion(0.0f);
     }
+    /** Lobby-world players outside matches/spectating/tournament state have unlimited hunger. */
+    private boolean isPracticeLobbyPlayer(Player player) {
+        if (player == null || !player.isOnline()) return false;
+        Location lobby = getLobbySpawn();
+        if (lobby == null || lobby.getWorld() == null || !lobby.getWorld().getUID().equals(player.getWorld().getUID())) return false;
+        UUID uuid = player.getUniqueId();
+        return queueManager == null || !queueManager.isInMatch(uuid);
+    }
+
+    /** Reads a custom duel's saved kit rule snapshot when present; normal kits retain global rules. */
+    public boolean kitRuleEnabled(UUID playerId, String kitId, KitRulesManager.Rule rule) {
+        Match match = queueManager == null || playerId == null ? null : queueManager.getMatch(playerId);
+        if (match != null && match.customKitRules() != null) return match.customKitRules().isEnabled(rule);
+        PartyMatch partyMatch = partyMatchManager == null || playerId == null
+                ? null : partyMatchManager.getActiveMatch(playerId);
+        if (partyMatch != null && partyMatch.customKitRules() != null) return partyMatch.customKitRules().isEnabled(rule);
+        return kitRulesManager.enabled(kitId, rule);
+    }
+
+    public int kitTntIgnitionSeconds(UUID playerId, String kitId) {
+        Match match = queueManager == null || playerId == null ? null : queueManager.getMatch(playerId);
+        if (match != null && match.customKitRules() != null) return match.customKitRules().tntIgnitionSeconds();
+        PartyMatch partyMatch = partyMatchManager == null || playerId == null
+                ? null : partyMatchManager.getActiveMatch(playerId);
+        return partyMatch != null && partyMatch.customKitRules() != null
+                ? partyMatch.customKitRules().tntIgnitionSeconds() : kitRulesManager.tntIgnitionSeconds(kitId);
+    }
+
+    public int kitCreeperIgnitionSeconds(UUID playerId, String kitId) {
+        Match match = queueManager == null || playerId == null ? null : queueManager.getMatch(playerId);
+        if (match != null && match.customKitRules() != null) return match.customKitRules().creeperIgnitionSeconds();
+        PartyMatch partyMatch = partyMatchManager == null || playerId == null
+                ? null : partyMatchManager.getActiveMatch(playerId);
+        return partyMatch != null && partyMatch.customKitRules() != null
+                ? partyMatch.customKitRules().creeperIgnitionSeconds() : kitRulesManager.creeperIgnitionSeconds(kitId);
+    }
 
     /** Applies the configured hunger mode for a player in an active arena match. */
+    public void maintainKitHunger(Player player, Match match) {
+        if (match == null) return;
+        maintainKitHunger(player, match.kitId(), kitRuleEnabled(player.getUniqueId(), match.kitId(), KitRulesManager.Rule.UNLIMITED_HUNGER));
+    }
+
+    public void maintainKitHunger(Player player, PartyMatch match) {
+        if (match == null) return;
+        maintainKitHunger(player, match.kitId(), kitRuleEnabled(player.getUniqueId(), match.kitId(), KitRulesManager.Rule.UNLIMITED_HUNGER));
+    }
+
     public void maintainKitHunger(Player player, String kitId) {
+        maintainKitHunger(player, kitId, kitRulesManager.enabled(kitId, KitRulesManager.Rule.UNLIMITED_HUNGER));
+    }
+
+    private void maintainKitHunger(Player player, String kitId, boolean unlimitedHunger) {
         if (player == null || !player.isOnline() || kitId == null) return;
-        if (kitRulesManager.enabled(kitId, KitRulesManager.Rule.UNLIMITED_HUNGER)) {
+        if (unlimitedHunger) {
             player.setFoodLevel(20);
             player.setSaturation(20.0f);
             player.setExhaustion(0.0f);
@@ -2592,7 +3102,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                 || event.getCause() != EntityDamageEvent.DamageCause.FALL) return;
         MatchContext context = activeMatchContext(player.getUniqueId());
         if (context == null || !context.onArena()) return;
-        if (!kitRulesManager.enabled(context.kitId(), KitRulesManager.Rule.FALL_DAMAGE)) {
+        if (!kitRuleEnabled(player.getUniqueId(), context.kitId(), KitRulesManager.Rule.FALL_DAMAGE)) {
             event.setCancelled(true);
             player.setFallDistance(0.0f);
         }
@@ -2785,25 +3295,15 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         return switch (command.getName().toLowerCase(Locale.ROOT)) {
-            case "vkitaddingmode" -> handleKitAddingMode(sender, args);
-            case "vaddkit" -> handleAddKit(sender, args);
-            case "vaddcoins" -> handleVAddCoins(sender, args);
-            case "vgive" -> handleVGive(sender, args);
+            case "nx" -> adminCommandManager != null && adminCommandManager.handleCommand(sender, args);
             case "msg" -> handlePrivateMessage(sender, args, false);
             case "r" -> handlePrivateMessage(sender, args, true);
             case "pc" -> handlePartyChat(sender, args);
-            case "varena" -> handleArenaCommand(sender, args);
-            case "varenamenu" -> arenaMenuManager.handleCommand(sender, args);
-            case "vsetarenaborder" -> handleSetArenaBorderCommand(sender, args);
-            case "vsetlobby" -> handleSetLobbyCommand(sender);
-            case "vkitsettings" -> handleKitSettingsCommand(sender, args);
             case "vparty" -> handlePartyCommand(sender, args);
             case "party" -> handleRootPartyCommand(sender, args);
-            case "vhg" -> handleHologramCommand(sender, args);
             case "duel" -> handleDuelCommand(sender, args);
             case "spec" -> handleSpecCommand(sender, args);
             case "vmatchview" -> matchReportManager.handleViewCommand(sender, args);
-            case "vscoreboard" -> handleScoreboardCommand(sender, args);
             case "vtournament" -> tournamentManager != null && tournamentManager.handleCommand(sender, args);
             case "ranks" -> handleRanksCommand(sender);
             case "leave" -> handleLeaveCommand(sender);
@@ -2853,12 +3353,11 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
             return true;
         }
         if (partyManager == null || partyManager.getParty(player.getUniqueId()) == null) {
-            if (partyManager != null) partyManager.sendPartyChat(player, args.length == 0 ? "" : String.join(" ", args));
-            else Texts.send(player, "&cYou are not in a party");
+            Texts.send(player, "&cYou must be in a party to use party chat.");
             return true;
         }
         if (args.length == 0) {
-            Texts.send(player, "&c/pc <msg>");
+            togglePartyChatMode(player);
             return true;
         }
         partyManager.sendPartyChat(player, String.join(" ", args));
@@ -2869,19 +3368,42 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onPartyChatShortcut(AsyncPlayerChatEvent event) {
         String raw = event.getMessage();
-        if (raw == null || !raw.startsWith("@ ")) return;
-        String message = raw.substring(2).trim();
-        event.setCancelled(true);
+        if (raw == null) return;
         UUID playerId = event.getPlayer().getUniqueId();
+        boolean toggled = partyChatMode.contains(playerId);
+        if (!toggled && !raw.startsWith("@ ")) return;
+        String message = toggled ? raw.trim() : raw.substring(2).trim();
+        event.setCancelled(true);
         Bukkit.getScheduler().runTask(this, () -> {
             Player player = Bukkit.getPlayer(playerId);
             if (player == null || !player.isOnline()) return;
-            if (message.isEmpty()) {
-                Texts.send(player, "&c@ <msg>");
+            if (partyManager == null || partyManager.getParty(playerId) == null) {
+                partyChatMode.remove(playerId);
+                Texts.send(player, "&cParty chat was disabled because you are no longer in a party.");
                 return;
             }
-            if (partyManager != null) partyManager.sendPartyChat(player, message);
+            if (message.isEmpty()) return;
+            partyManager.sendPartyChat(player, message);
         });
+    }
+
+    private void togglePartyChatMode(Player player) {
+        if (player == null || partyManager == null || partyManager.getParty(player.getUniqueId()) == null) {
+            Texts.send(player, "&cYou must be in a party to toggle party chat.");
+            return;
+        }
+        UUID uuid = player.getUniqueId();
+        if (partyChatMode.add(uuid)) {
+            Texts.send(player, "&aParty chat enabled. All normal chat messages will go to your party.");
+        } else {
+            partyChatMode.remove(uuid);
+            Texts.send(player, "&cParty chat disabled. Your messages will return to global chat.");
+        }
+    }
+
+    /** Clears party-chat mode when a player leaves, is kicked, or their party is disbanded. */
+    public void disablePartyChat(UUID playerId) {
+        if (playerId != null) partyChatMode.remove(playerId);
     }
 
     private boolean handlePrivateMessage(CommandSender sender, String[] args, boolean reply) {
@@ -2941,13 +3463,99 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         return true;
     }
 
-    private boolean handleScoreboardCommand(CommandSender sender, String[] args) {
-        if (!sender.hasPermission("vprac.admin.scoreboard")) {
+    boolean handleRenameKit(CommandSender sender, String[] args) {
+        if (args.length < 2) {
+            Texts.send(sender, "&cUsage: /nx admin kits rename <kit> <new display name>");
+            return true;
+        }
+        String kitId = args[0].toLowerCase(Locale.ROOT);
+        String displayName = String.join(" ", Arrays.copyOfRange(args, 1, args.length)).trim();
+        if (!kitManager.exists(kitId)) {
+            Texts.send(sender, "&cKit '&f" + kitId + "&c' does not exist.");
+            return true;
+        }
+        try {
+            if (!kitManager.renameKit(kitId, displayName)) {
+                Texts.send(sender, "&cThe display name must contain 1-48 characters.");
+                return true;
+            }
+            Texts.send(sender, "&aRenamed kit '&b" + kitId + "&a' to '&b" + displayName + "&a'. Its internal ID and saved stats/profiles remain unchanged.");
+        } catch (IOException exception) {
+            getLogger().severe("Could not rename kit " + kitId + ": " + exception.getMessage());
+            Texts.send(sender, "&cCould not save the kit display name. Check the console.");
+        }
+        return true;
+    }
+
+    boolean handleSetKitIcon(CommandSender sender, String[] args) {
+        if (args.length != 2) {
+            Texts.send(sender, "&cUsage: /nx admin kits icon <kit> <material>");
+            return true;
+        }
+        String kitId = args[0].toLowerCase(Locale.ROOT);
+        if (!kitManager.exists(kitId)) {
+            Texts.send(sender, "&cKit '&f" + kitId + "&c' does not exist.");
+            return true;
+        }
+        Material icon = kitManager.parseMaterial(args[1]);
+        if (icon == null || icon.isAir()) {
+            Texts.send(sender, "&cInvalid icon material. Example: minecraft:netherite_sword");
+            return true;
+        }
+        try {
+            if (!kitManager.setKitIcon(kitId, icon)) {
+                Texts.send(sender, "&cCould not update that kit icon.");
+                return true;
+            }
+            Texts.send(sender, "&aUpdated '&b" + kitManager.getDisplayName(kitId) + "&a' icon to '&b" + icon.getKey() + "&a'.");
+        } catch (IOException exception) {
+            getLogger().severe("Could not update icon for kit " + kitId + ": " + exception.getMessage());
+            Texts.send(sender, "&cCould not save the kit icon. Check the console.");
+        }
+        return true;
+    }
+
+    boolean handleAdminReload(CommandSender sender) {
+        if (!sender.hasPermission("nxprac.admin")) {
+            Texts.send(sender, "&cYou do not have permission. Required: &enxprac.admin");
+            return true;
+        }
+        if (getFightingPlayerCount() > 0) {
+            Texts.send(sender, "&cCannot reload NexPractice while matches are active. Wait until all fights finish.");
+            return true;
+        }
+        mergeConfigSectionFromDefaults("storage");
+        mergeConfigSectionFromDefaults("lobby-clock");
+        mergeConfigSectionFromDefaults("queue-menu");
+        mergeConfigSectionFromDefaults("scoreboard");
+        mergeConfigSectionFromDefaults("leaderboards");
+        mergeConfigSectionFromDefaults("bedfight");
+        mergeConfigSectionFromDefaults("custom-kits");
+        mergeCosmeticDefaultsIntoExistingConfig();
+        mergeTournamentDefaultsIntoExistingConfig();
+        mergePartyDefaultsIntoExistingConfig();
+        mergeSettingsDefaultsIntoExistingConfig();
+        mergeRespawnDefaultsIntoExistingConfig();
+        mergeBedfightScoreboardDefaultsIntoExistingConfig();
+        mergeSpecialItemDefaultsIntoExistingConfig();
+        reloadConfig();
+        migrateQueueWinStreakHoverNames();
+        if (kitManager != null) kitManager.load();
+        if (kitRulesManager != null) kitRulesManager.reload();
+        applyImmediateRespawnRuleToLoadedWorlds();
+        if (playerPreferencesManager != null) playerPreferencesManager.reloadScoreboardSettings();
+        if (cosmeticsManager != null) cosmeticsManager.reloadOptions();
+        Texts.send(sender, "&aNexPractice configuration, kits, kit rules, scoreboards, queue menus and cosmetics reloaded. Arena templates and external storage connections were not restarted.");
+        return true;
+    }
+
+    boolean handleScoreboardCommand(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("nxprac.admin")) {
             Texts.send(sender, "You do not have permission to reload the scoreboard configuration.");
             return true;
         }
         if (args.length != 1 || !args[0].equalsIgnoreCase("reload")) {
-            Texts.send(sender, "Usage: /vscoreboard reload");
+            Texts.send(sender, "Usage: /nx admin scoreboard reload");
             return true;
         }
 
@@ -2956,12 +3564,14 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         mergePartyDefaultsIntoExistingConfig();
         mergeSettingsDefaultsIntoExistingConfig();
         mergeRespawnDefaultsIntoExistingConfig();
+        mergeConfigSectionFromDefaults("queue-menu");
         mergeConfigSectionFromDefaults("leaderboards");
         reloadConfig();
+        migrateQueueWinStreakHoverNames();
         applyImmediateRespawnRuleToLoadedWorlds();
         if (playerPreferencesManager != null) playerPreferencesManager.reloadScoreboardSettings();
         if (cosmeticsManager != null) cosmeticsManager.reloadOptions();
-        Texts.send(sender, "Scoreboard and cosmetic configuration reloaded. Updated layouts and cosmetic options are now active.");
+        Texts.send(sender, "Scoreboard, queue-menu, and cosmetic configuration reloaded. Updated layouts, page labels, and cosmetic options are now active.");
         return true;
     }
 
@@ -3029,8 +3639,13 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                 else partyManager.sendInvite(player, args[1]);
             }
             case "chat" -> {
-                if (args.length < 2) Texts.send(player, "&c/party chat <msg>");
-                else partyManager.sendPartyChat(player, String.join(" ", Arrays.copyOfRange(args, 1, args.length)));
+                if (args.length == 1) {
+                    togglePartyChatMode(player);
+                } else if (partyManager == null || partyManager.getParty(player.getUniqueId()) == null) {
+                    Texts.send(player, "&cYou must be in a party to use party chat.");
+                } else {
+                    partyManager.sendPartyChat(player, String.join(" ", Arrays.copyOfRange(args, 1, args.length)));
+                }
             }
             case "kick" -> {
                 if (args.length != 2) {
@@ -3069,16 +3684,16 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
 
     private void sendRootPartyHelp(Player player) {
         Texts.send(player, "&c/party invite <name>");
-        Texts.send(player, "&c/party chat <msg>");
+        Texts.send(player, "&c/party chat [msg] &7- Without a message, toggle party chat mode.");
         Texts.send(player, "&c/party kick <name>");
         Texts.send(player, "&c/party transfer <name>");
         Texts.send(player, "&c/party disband &7(if leader)");
         Texts.send(player, "&c/party leave");
     }
 
-    private boolean handleHologramCommand(CommandSender sender, String[] args) {
-        if (!sender.hasPermission("vprac.admin.holograms")) {
-            Texts.send(sender, "&cYou do not have permission to use /vhg.");
+    boolean handleHologramCommand(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("nxprac.admin")) {
+            Texts.send(sender, "&cYou do not have permission to use /nx admin holograms.");
             return true;
         }
         if (leaderboardHologramManager == null) {
@@ -3096,19 +3711,19 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         return partyManager.handleCommand(player, args);
     }
 
-    private boolean handleKitSettingsCommand(CommandSender sender, String[] args) {
+    boolean handleKitSettingsCommand(CommandSender sender, String[] args) {
         if (!(sender instanceof Player player)) {
             Texts.send(sender, "This command can only be used by a player.");
             return true;
         }
         if (args.length > 1) {
-            Texts.send(player, "Usage: /vkitsettings [kit]");
+            Texts.send(player, "Usage: /nx admin kits settings [kit]");
             return true;
         }
         if (args.length == 1) {
             String kitId = args[0].toLowerCase(Locale.ROOT);
             if (!kitManager.exists(kitId)) {
-                Texts.send(player, "Kit not found. Run /vkitsettings to choose from all kits.");
+                Texts.send(player, "Kit not found. Run /nx admin kits settings to choose from all kits.");
                 return true;
             }
             openKitRulesMenu(player, kitId);
@@ -3116,13 +3731,13 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         return true;
     }
 
-    private boolean handleVAddCoins(CommandSender sender, String[] args) {
-        if (!sender.hasPermission("vprac.admin.coins")) {
-            Texts.send(sender, "&cYou do not have permission to use /vaddcoins.");
+    boolean handleVAddCoins(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("nxprac.admin")) {
+            Texts.send(sender, "&cYou do not have permission to use /nx admin coins add.");
             return true;
         }
         if (args.length != 2) {
-            Texts.send(sender, "&cUsage: /vaddcoins <name> <amount>");
+            Texts.send(sender, "&cUsage: /nx admin coins add <name> <amount>");
             return true;
         }
 
@@ -3155,13 +3770,13 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         return true;
     }
 
-    private boolean handleVGive(CommandSender sender, String[] args) {
-        if (!sender.hasPermission("vprac.admin.give")) {
-            Texts.send(sender, "You do not have permission to use /vgive.");
+    boolean handleVGive(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("nxprac.admin")) {
+            Texts.send(sender, "You do not have permission to use /nx admin items give.");
             return true;
         }
         if (args.length != 3) {
-            Texts.send(sender, "Usage: /vgive <player> <fireball|goldenhead> <amount>");
+            Texts.send(sender, "Usage: /nx admin items give <player> <fireball|goldenhead> <amount>");
             return true;
         }
         Player target = Bukkit.getPlayerExact(args[0]);
@@ -3188,7 +3803,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         return true;
     }
 
-    private boolean handleKitAddingMode(CommandSender sender, String[] args) {
+    boolean handleKitAddingMode(CommandSender sender, String[] args) {
         if (!(sender instanceof Player player)) {
             Texts.send(sender, "This command can only be used by a player.");
             return true;
@@ -3199,7 +3814,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
             return true;
         }
         if (kitModeStates.containsKey(uuid)) {
-            Texts.send(player, "You are already in kit creation mode. Use /vaddkit <name> <icon> to save it.");
+            Texts.send(player, "You are already in kit creation mode. Use /nx admin kits add <name> <icon> to save it or /nx admin kits leave-create-mod to exit.");
             return true;
         }
 
@@ -3213,22 +3828,37 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         inventory.setArmorContents(new ItemStack[4]);
         inventory.setItemInOffHand(new ItemStack(Material.AIR));
         player.setGameMode(GameMode.CREATIVE);
-        Texts.send(player, "Kit creation mode enabled. Build the kit in your inventory, then run /vaddkit <name> <icon>.");
+        Texts.send(player, "Kit creation mode enabled. Build the kit in your inventory, then run /nx admin kits add <name> <icon>.");
         return true;
     }
 
-    private boolean handleAddKit(CommandSender sender, String[] args) {
+    boolean handleLeaveKitCreationMode(CommandSender sender) {
+        if (!(sender instanceof Player player)) {
+            Texts.send(sender, "This command can only be used by a player.");
+            return true;
+        }
+        KitModeState state = kitModeStates.remove(player.getUniqueId());
+        if (state == null) {
+            Texts.send(player, "You are not in kit creation mode.");
+            return true;
+        }
+        restoreKitMode(player, state);
+        Texts.send(player, "Kit creation mode cancelled. Your previous inventory and player state have been restored.");
+        return true;
+    }
+
+    boolean handleAddKit(CommandSender sender, String[] args) {
         if (!(sender instanceof Player player)) {
             Texts.send(sender, "This command can only be used by a player.");
             return true;
         }
         if (args.length != 2) {
-            Texts.send(player, "Usage: /vaddkit <name> <icon> (example: /vaddkit hello minecraft:mace)");
+            Texts.send(player, "Usage: /nx admin kits add <name> <icon> (example: /nx admin kits add hello minecraft:mace)");
             return true;
         }
         KitModeState state = kitModeStates.get(player.getUniqueId());
         if (state == null) {
-            Texts.send(player, "Run /vkitaddingmode before adding a kit.");
+            Texts.send(player, "Run /nx admin kits create-mode before adding a kit.");
             return true;
         }
         String id = args[0].toLowerCase(Locale.ROOT);
@@ -3285,21 +3915,21 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         return output;
     }
 
-    private boolean handleArenaCommand(CommandSender sender, String[] args) {
+    boolean handleArenaCommand(CommandSender sender, String[] args) {
         if (args.length == 0) {
-            Texts.send(sender, "Usage: /varena <create|setspawn|enable|disable|list|partyffa|bedsetup|bedsetvoid|enablebedfight> [arguments]");
+            Texts.send(sender, "Usage: /nx admin arenas <create|setspawn|enable|disable|list|partyffa|border|bedfight> [arguments]");
             return true;
         }
         switch (args[0].toLowerCase(Locale.ROOT)) {
             case "create" -> {
-                if (args.length != 2) { Texts.send(sender, "Usage: /varena create <name>"); return true; }
+                if (args.length != 2) { Texts.send(sender, "Usage: /nx admin arenas create <name>"); return true; }
                 if (!arenaManager.create(args[1])) Texts.send(sender, "Arena could not be created. Check the name or whether it already exists.");
-                else Texts.send(sender, "Created arena '&b" + args[1].toLowerCase(Locale.ROOT) + "&r'. Next run /vsetarenaborder start " + args[1] + ".");
+                else Texts.send(sender, "Created arena '&b" + args[1].toLowerCase(Locale.ROOT) + "&r'. Next run /nx admin arenas border start " + args[1] + ".");
             }
             case "setspawn" -> {
                 if (!(sender instanceof Player player)) { Texts.send(sender, "This command can only be used by a player."); return true; }
                 if (args.length != 3 || !(args[2].equals("1") || args[2].equals("2"))) {
-                    Texts.send(player, "Usage: /varena setspawn <name> <1|2>"); return true;
+                    Texts.send(player, "Usage: /nx admin arenas setspawn <name> <1|2>"); return true;
                 }
                 int point = Integer.parseInt(args[2]);
                 if (!arenaManager.setSpawn(args[1], point, player.getLocation())) {
@@ -3309,7 +3939,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                 }
             }
             case "enable" -> {
-                if (args.length != 2) { Texts.send(sender, "Usage: /varena enable <name>"); return true; }
+                if (args.length != 2) { Texts.send(sender, "Usage: /nx admin arenas enable <name>"); return true; }
                 if (!arenaManager.setEnabled(args[1], true)) {
                     String reason = arenaManager.enableFailureReason(args[1]);
                     if (reason == null) reason = "the arena settings could not be saved to plugins/NexPractice/arenas.yml; check the console and file permissions";
@@ -3326,13 +3956,13 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                     else Texts.send(sender, "Bedfight disabled for arena '&b" + arenaId + "&r'. The arena's ordinary queue eligibility is unchanged.");
                     return true;
                 }
-                if (args.length != 2) { Texts.send(sender, "Usage: /varena disable <name> or /varena disable bedfight <name>"); return true; }
+                if (args.length != 2) { Texts.send(sender, "Usage: /nx admin arenas disable <name> or /nx admin arenas bedfight disable <name>"); return true; }
                 if (arenaManager.isInUse(args[1])) Texts.send(sender, "That arena is currently hosting a match; wait until the match finishes.");
                 else if (!arenaManager.setEnabled(args[1], false)) Texts.send(sender, "Arena not found.");
                 else Texts.send(sender, "Disabled arena '&b" + args[1] + "&r'.");
             }
             case "enablebedfight" -> {
-                if (args.length != 2) { Texts.send(sender, "Usage: /varena enablebedfight <arena>"); return true; }
+                if (args.length != 2) { Texts.send(sender, "Usage: /nx admin arenas bedfight enable <arena>"); return true; }
                 if (!arenaManager.setBedfightEnabled(args[1], true)) {
                     String reason = arenaManager.bedfightFailureReason(args[1]);
                     Texts.send(sender, "Could not enable Bedfight" + (reason == null ? ". Check the arena file and console." : ": " + reason + "."));
@@ -3341,10 +3971,30 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                     queueManager.tryMatchAll();
                 }
             }
+            case "bedbreakradius" -> {
+                if (args.length != 2) {
+                    Texts.send(sender, "Usage: /nx admin arenas bedfight radius <0-32>");
+                    return true;
+                }
+                final int radius;
+                try {
+                    radius = Integer.parseInt(args[1]);
+                } catch (NumberFormatException exception) {
+                    Texts.send(sender, "Radius must be a whole number from 0 to 32.");
+                    return true;
+                }
+                if (radius < 0 || radius > 32) {
+                    Texts.send(sender, "Radius must be between 0 and 32.");
+                    return true;
+                }
+                getConfig().set("bedfight.block-break-radius", radius);
+                saveConfig();
+                Texts.send(sender, "Bedfight bed-defense break radius set to &b" + radius
+                        + "&r blocks horizontally and upward. Blocks below the bed remain protected.");
+            }
             case "bedsetup" -> {
                 if (!(sender instanceof Player player)) { Texts.send(sender, "This command can only be used by a player."); return true; }
-                if (args.length != 2) { Texts.send(player, "Usage: /varena bedsetup <arena>"); return true; }
-                ArenaData arena = arenaManager.get(args[1]);
+                if (args.length != 2) { Texts.send(player, "Usage: /nx admin arenas bedfight setup <arena>"); return true; }                ArenaData arena = arenaManager.get(args[1]);
                 if (arena == null) { Texts.send(player, "Arena not found."); return true; }
                 if (!arena.hasRegion() || !arena.ready() || arenaManager.isInUse(arena.id()) || arenaManager.isCapturing(arena.id())
                         || arenaManager.copiesBusy(arena.id()) || arenaManager.isRecovering(arena.id())) {
@@ -3360,7 +4010,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
             }
             case "bedsetvoid" -> {
                 if (!(sender instanceof Player player)) { Texts.send(sender, "This command can only be used by a player."); return true; }
-                if (args.length != 2) { Texts.send(player, "Usage: /varena bedsetvoid <arena>"); return true; }
+                if (args.length != 2) { Texts.send(player, "Usage: /nx admin arenas bedfight setvoid <arena>"); return true; }
                 ArenaData arena = arenaManager.get(args[1]);
                 if (arena == null || !arena.hasRegion()) { Texts.send(player, "Save the arena border before setting its Bedfight void."); return true; }
                 if (arenaManager.isInUse(arena.id()) || arenaManager.isRecovering(arena.id()) || arenaManager.copiesBusy(arena.id())) {
@@ -3373,7 +4023,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                 Texts.send(player, "Select the Bedfight void cuboid for '&b" + arena.id() + "&r': left-click position 1, then right-click position 2 with the wooden axe.");
             }
             case "partyffa" -> {
-                if (args.length != 2) { Texts.send(sender, "Usage: /varena partyffa <arena>"); return true; }
+                if (args.length != 2) { Texts.send(sender, "Usage: /nx admin arenas partyffa <arena>"); return true; }
                 if (!arenaManager.setPartyFfa(args[1])) {
                     String reason = arenaManager.partyFfaFailureReason(args[1]);
                     if (reason == null) reason = "the arena settings could not be saved to plugins/NexPractice/arenas.yml; check the console and file permissions";
@@ -3388,18 +4038,18 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                     Texts.send(sender, "&b" + arena.id() + "&7: enabled=" + arena.enabled() + ", ready=" + arena.ready() + ", instances=" + arenaManager.copyCount(arena.id()) + ", border=" + arena.hasRegion() + ", partyFFA=" + arena.partyFfa());
                 }
             }
-            default -> Texts.send(sender, "Usage: /varena <create|setspawn|enable|disable|list|partyffa|bedsetup|bedsetvoid|enablebedfight> [arguments]");
+            default -> Texts.send(sender, "Usage: /nx admin arenas <create|setspawn|enable|disable|list|partyffa|border|bedfight> [arguments]");
         }
         return true;
     }
 
-    private boolean handleSetArenaBorderCommand(CommandSender sender, String[] args) {
+    boolean handleSetArenaBorderCommand(CommandSender sender, String[] args) {
         if (!(sender instanceof Player player)) {
             Texts.send(sender, "This command can only be used by a player.");
             return true;
         }
         if (args.length != 1 && args.length != 2) {
-            Texts.send(player, "Usage: /vsetarenaborder <start [arena]|done>");
+            Texts.send(player, "Usage: /nx admin arenas border <start [arena]|done>");
             return true;
         }
         String subcommand = args[0].toLowerCase(Locale.ROOT);
@@ -3411,7 +4061,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
             }
             ArenaData arena = args.length == 2 ? arenaManager.get(args[1]) : arenaManager.mostRecentArenaWithoutBorder();
             if (arena == null) {
-                Texts.send(player, args.length == 2 ? "Arena not found. Create it with /varena create <name>." : "Create an arena first with /varena create <name>, then run /vsetarenaborder start.");
+                Texts.send(player, args.length == 2 ? "Arena not found. Create it with /nx admin arenas create <name>." : "Create an arena first with /nx admin arenas create <name>, then run /nx admin arenas border start.");
                 return true;
             }
             if (arenaManager.isInUse(arena.id())) {
@@ -3419,7 +4069,7 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                 return true;
             }
             if (arenaManager.copyCount(arena.id()) > 1) {
-                Texts.send(player, "Reduce this arena to one instance in /varenamenu before changing its template border.");
+                Texts.send(player, "Reduce this arena to one instance in /nx admin arenas menu before changing its template border.");
                 return true;
             }
             if (arenaManager.copiesBusy(arena.id()) || arenaManager.isRecovering(arena.id())) {
@@ -3440,12 +4090,12 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
         }
         if (subcommand.equals("done")) {
             if (args.length != 1) {
-                Texts.send(player, "Usage: /vsetarenaborder done");
+                Texts.send(player, "Usage: /nx admin arenas border done");
                 return true;
             }
             ArenaSelection selection = completedArenaSelections.get(uuid);
             if (selection == null) {
-                Texts.send(player, "Select both positions first: /vsetarenaborder start, left-click position 1, right-click position 2, then run /vsetarenaborder done.");
+                Texts.send(player, "Select both positions first: /nx admin arenas border start, left-click position 1, right-click position 2, then run /nx admin arenas border done.");
                 return true;
             }
             if (!Objects.equals(selection.first().getWorld(), selection.second().getWorld())) {
@@ -3458,16 +4108,16 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
                     saved -> {
                         if (saved) {
                             completedArenaSelections.remove(uuid);
-                            Texts.send(player, "Saved border and original blocks for arena '&b" + selection.arenaId() + "&r'. Set spawns with /varena setspawn " + selection.arenaId() + " 1 and /varena setspawn " + selection.arenaId() + " 2, then enable it.");
+                            Texts.send(player, "Saved border and original blocks for arena '&b" + selection.arenaId() + "&r'. Set spawns with /nx admin arenas setspawn " + selection.arenaId() + " 1 and /nx admin arenas setspawn " + selection.arenaId() + " 2, then enable it.");
                         } else {
-                            Texts.send(player, "Could not save the arena snapshot or its settings. Check the console and write permissions for plugins/NexPractice/arenas.yml and plugins/NexPractice/arena-snapshots; ensure the region is valid and below 2,000,000 blocks, then retry /vsetarenaborder done.");
+                            Texts.send(player, "Could not save the arena snapshot or its settings. Check the console and write permissions for plugins/NexPractice/arenas.yml and plugins/NexPractice/arena-snapshots; ensure the region is valid and below 2,000,000 blocks, then retry /nx admin arenas border done.");
                         }
                     });
             if (!started) Texts.send(player, "Could not start snapshot saving. Check that the arena exists, is not in use, and the selection is not too large.");
             else Texts.send(player, "Saving the arena snapshot with FastAsyncWorldEdit...");
             return true;
         }
-        Texts.send(player, "Usage: /vsetarenaborder <start [arena]|done>");
+        Texts.send(player, "Usage: /nx admin arenas border <start [arena]|done>");
         return true;
     }
 
@@ -3484,6 +4134,17 @@ public final class VpracPlugin extends org.bukkit.plugin.java.JavaPlugin impleme
     private static final class PlacedBlockMarker {
         private final Object matchIdentity;
         private PlacedBlockMarker(Object matchIdentity) { this.matchIdentity = matchIdentity; }
+    }
+
+    private static final class ActiveMatchAt {
+        private final Object identity;
+        private final MatchContext context;
+        private ActiveMatchAt(Object identity, MatchContext context) {
+            this.identity = identity;
+            this.context = context;
+        }
+        private Object identity() { return identity; }
+        private MatchContext context() { return context; }
     }
 
     // Plain holder classes avoid record-specific invokedynamic/metadata paths in Shadow's ASM remapper.

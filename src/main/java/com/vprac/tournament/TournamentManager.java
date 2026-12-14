@@ -3,6 +3,7 @@ package com.vprac.tournament;
 import com.vprac.VpracPlugin;
 import com.vprac.queue.PartyMatch;
 import com.vprac.util.Texts;
+import com.vprac.util.ItemTooltips;
 import io.papermc.paper.dialog.Dialog;
 import io.papermc.paper.event.player.PlayerCustomClickEvent;
 import io.papermc.paper.registry.data.dialog.DialogBase;
@@ -166,21 +167,56 @@ public final class TournamentManager implements Listener {
     }
 
     public void openHostDialog(Player player) {
+        openHostDialog(player, 1);
+    }
+
+    /** Tournament kit selector shares the exact same six-kits-per-page labels and limits as queues. */
+    public void openHostDialog(Player player, int requestedPage) {
         if (player == null || !player.isOnline()) return;
         if (plugin.getQueueManager().isInMatch(player.getUniqueId())) {
             sendConfigured(player, "unable-state", UNABLE_STATE_MESSAGE);
             return;
         }
         if (!checkCanHost(player)) return;
+
+        List<String> kitIds = plugin.getKitManager().getKitIds();
+        int pageCount = plugin.queueDialogPageCount(kitIds.size());
+        int page = Math.max(1, Math.min(pageCount, requestedPage));
+        int start = (page - 1) * 6;
+        int end = Math.min(kitIds.size(), start + 6);
+
         List<DialogBody> body = new ArrayList<>();
-        body.add(DialogBody.plainMessage(Texts.component(configText("ui.choose-kit", "&7Choose the kit for your tournament. Click a kit name.")), 360));
-        for (String kitId : plugin.getKitManager().getKitIds()) {
+        if (pageCount > 1) {
+            Component links = Component.empty();
+            for (int number = 1; number <= pageCount; number++) {
+                if (number > 1) links = links.append(Component.text("  -  ", NamedTextColor.GRAY));
+                String label = plugin.queueDialogPageName(number);
+                Component link = net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
+                        .legacyAmpersand().deserialize(label)
+                        .clickEvent(custom("tournament/page/" + number))
+                        .hoverEvent(HoverEvent.showText(Component.text(
+                                "Open " + org.bukkit.ChatColor.stripColor(org.bukkit.ChatColor.translateAlternateColorCodes('&', label)),
+                                NamedTextColor.GRAY)));
+                links = links.append(link);
+            }
+            body.add(DialogBody.plainMessage(links, 360));
+        }
+        body.add(DialogBody.plainMessage(Texts.component(configText(
+                "ui.choose-kit", "&7Choose the kit for your tournament. Click a kit name.")), 360));
+
+        for (int index = start; index < end; index++) {
+            String kitId = kitIds.get(index);
             String displayName = plugin.getKitManager().getDisplayName(kitId);
             Component clickable = Component.text(displayName, NamedTextColor.AQUA)
                     .clickEvent(custom("tournament/kit/" + kitId))
-                    .hoverEvent(HoverEvent.showText(Texts.component(configText("ui.choose-kit-hover", "&7Choose {kit}", "kit", displayName))));
-            body.add(DialogBody.item(new ItemStack(plugin.getKitManager().getIconMaterial(kitId)),
+                    .hoverEvent(HoverEvent.showText(Texts.component(configText(
+                            "ui.choose-kit-hover", "&7Choose {kit}", "kit", displayName))));
+            body.add(DialogBody.item(ItemTooltips.hideWeaponAttributes(
+                            new ItemStack(plugin.getKitManager().getIconMaterial(kitId))),
                     DialogBody.plainMessage(clickable, 330), true, true, 24, 24));
+        }
+        if (kitIds.isEmpty()) {
+            body.add(DialogBody.plainMessage(Component.text("No kits are configured yet.", NamedTextColor.RED), 360));
         }
         showDialog(player, configText("ui.host-title", "Host a Tournament"), body);
     }
@@ -197,8 +233,8 @@ public final class TournamentManager implements Listener {
         Component two = Texts.component(configText("ui.host-2v2", "&6Host a 2v2 {kit} Tournament", "kit", kitName))
                 .clickEvent(custom("tournament/host/2v2/" + kitId))
                 .hoverEvent(HoverEvent.showText(Texts.component(configText("ui.host-2v2-hover", "&7Players compete in teams of two"))));
-        body.add(DialogBody.item(new ItemStack(icon), DialogBody.plainMessage(one, 350), true, true, 24, 24));
-        body.add(DialogBody.item(new ItemStack(icon), DialogBody.plainMessage(two, 350), true, true, 24, 24));
+        body.add(DialogBody.item(ItemTooltips.hideWeaponAttributes(new ItemStack(icon)), DialogBody.plainMessage(one, 350), true, true, 24, 24));
+        body.add(DialogBody.item(ItemTooltips.hideWeaponAttributes(new ItemStack(icon)), DialogBody.plainMessage(two, 350), true, true, 24, 24));
         showDialog(player, configText("ui.host-kit-title", "Host {kit} Tournament", "kit", kitName), body);
     }
 
@@ -206,6 +242,14 @@ public final class TournamentManager implements Listener {
         Key key = event.getIdentifier();
         if (!key.namespace().equals("vprac") || !key.value().startsWith("tournament/")) return false;
         String[] parts = key.value().split("/", -1);
+        if (parts.length == 3 && parts[1].equals("page")) {
+            int page;
+            try { page = Integer.parseInt(parts[2]); }
+            catch (NumberFormatException ignored) { return true; }
+            if (page < 1 || page > plugin.queueDialogPageCount(plugin.getKitManager().getKitIds().size())) return true;
+            openHostDialog(player, page);
+            return true;
+        }
         if (parts.length >= 3 && parts[1].equals("kit")) {
             String kitId = parts[2].toLowerCase(Locale.ROOT);
             if (plugin.getKitManager().exists(kitId)) openFormatDialog(player, kitId);
@@ -802,6 +846,22 @@ public final class TournamentManager implements Listener {
     private void handleSoloResult(Tournament tournament, Pairing pairing, UUID winnerId) {
         if (active != tournament || tournament.status != Status.RUNNING || !tournament.inProgress.remove(pairing)) return;
         for (UUID uuid : pairing.allMembers()) tournament.activePairingsByPlayer.remove(uuid, pairing);
+        if (winnerId == null) {
+            // A match timer expiry is a draw, not a forfeit win. Remove both bracket sides
+            // rather than letting a previously recorded forfeit turn the timed-out bout into a win.
+            tournament.forfeitedTeams.remove(pairing.first.id);
+            tournament.forfeitedTeams.remove(pairing.second.id);
+            eliminateTeam(tournament, pairing.first, true);
+            eliminateTeam(tournament, pairing.second, true);
+            if (pairing == tournament.oddPlayInPairing) {
+                tournament.oddPlayInPairing = null;
+                tournament.oddEntrantTeam = null;
+                cancelTournament(tournament, configText("messages.cancel-no-winner", "The bracket ended without a winner."));
+            } else {
+                startPendingMatches(tournament);
+            }
+            return;
+        }
         if (pairing == tournament.oddPlayInPairing) {
             boolean firstForfeited = tournament.forfeitedTeams.contains(pairing.first.id);
             boolean secondForfeited = tournament.forfeitedTeams.contains(pairing.second.id);
@@ -847,6 +907,16 @@ public final class TournamentManager implements Listener {
     private void handleTeamResult(Tournament tournament, Pairing pairing, Set<UUID> winnerIds) {
         if (active != tournament || tournament.status != Status.RUNNING || !tournament.inProgress.remove(pairing)) return;
         for (UUID uuid : pairing.allMembers()) tournament.activePairingsByPlayer.remove(uuid, pairing);
+        if (winnerIds == null || winnerIds.isEmpty()) {
+            // Party Split timeout draws have no winner set. Clear both sides and continue the
+            // bracket without selecting a side from forfeiture flags or leftover team members.
+            tournament.forfeitedTeams.remove(pairing.first.id);
+            tournament.forfeitedTeams.remove(pairing.second.id);
+            eliminateTeam(tournament, pairing.first, true);
+            eliminateTeam(tournament, pairing.second, true);
+            startPendingMatches(tournament);
+            return;
+        }
         boolean firstForfeited = tournament.forfeitedTeams.contains(pairing.first.id);
         boolean secondForfeited = tournament.forfeitedTeams.contains(pairing.second.id);
         TournamentTeam winner;
@@ -927,8 +997,7 @@ public final class TournamentManager implements Listener {
                     // forfeited/disconnected before an actual match could be played.
                     cancelTournament(tournament, configText("messages.cancel-waiting-without-opponent",
                             "The waiting entrant had no eligible opponent; no winner was awarded."));
-                    return;
-                }
+                    return;                }
                 TournamentTeam opponent = tournament.roundWinners.iterator().next();
                 tournament.roundWinners.remove(opponent);
                 Pairing finalPair = new Pairing(waiting, opponent);
@@ -1125,19 +1194,20 @@ public final class TournamentManager implements Listener {
         }
     }
 
-    public boolean handleCommand(CommandSender sender, String[] args) {
-        if (args.length == 0) {
-            sendConfigured(sender, "usage", "&cUsage: /vtournament <join|leave|accept|deny|cancel>");
+    public boolean handleAdminCancel(CommandSender sender) {
+        if (!sender.hasPermission("nxprac.admin")) {
+            sendConfigured(sender, "cancel-no-permission", "&cYou do not have permission to cancel a tournament.");
             return true;
         }
-        if (args[0].equalsIgnoreCase("cancel")) {
-            if (!(sender instanceof Player player) || !player.hasPermission("vprac.admin.tournament")) {
-                sendConfigured(sender, "cancel-no-permission", "&cYou do not have permission to cancel a tournament.");
-                return true;
-            }
-            if (active == null) sendConfigured(player, "no-active-tournament", "&cThere is no active tournament.");
-            else if (active.status != Status.REGISTRATION) sendConfigured(player, "cancel-registration-only", "&cA tournament can only be cancelled during registration.");
-            else cancelTournament(active, configText("messages.cancelled-by-admin", "Cancelled by an administrator."));
+        if (active == null) sendConfigured(sender, "no-active-tournament", "&cThere is no active tournament.");
+        else if (active.status != Status.REGISTRATION) sendConfigured(sender, "cancel-registration-only", "&cA tournament can only be cancelled during registration.");
+        else cancelTournament(active, configText("messages.cancelled-by-admin", "Cancelled by an administrator."));
+        return true;
+    }
+
+    public boolean handleCommand(CommandSender sender, String[] args) {
+        if (args.length == 0) {
+            sendConfigured(sender, "usage", "&cUsage: /vtournament <join|leave|accept|deny>");
             return true;
         }
         if (!(sender instanceof Player player)) {
@@ -1171,7 +1241,7 @@ public final class TournamentManager implements Listener {
                 if (args[0].equalsIgnoreCase("accept")) acceptTeammateInvite(player, token);
                 else denyTeammateInvite(player, token);
             }
-            default -> sendConfigured(player, "usage", "&cUsage: /vtournament <join|leave|accept|deny|cancel>");
+            default -> sendConfigured(player, "usage", "&cUsage: /vtournament <join|leave|accept|deny>");
         }
         return true;
     }

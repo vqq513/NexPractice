@@ -3,6 +3,9 @@ package com.vprac.queue;
 import com.vprac.VpracPlugin;
 import com.vprac.arena.ArenaData;
 import com.vprac.leaderboard.KitRankProgression;
+import com.vprac.kit.KitData;
+import com.vprac.kit.CustomKitManager;
+import com.vprac.kit.KitRulesManager;
 import com.vprac.util.Texts;
 import com.vprac.util.TitleAnimations;
 import net.kyori.adventure.title.Title;
@@ -36,6 +39,8 @@ public final class QueueManager {
     private final Map<UUID, Location> returnLocations = new HashMap<>();
     private final Map<UUID, Location> pendingDeathLocations = new HashMap<>();
     private final Map<UUID, Location> pendingLobbyRespawnLocations = new HashMap<>();
+    /** Latest eligible post-match action retained across reconnects until used or replaced. */
+    private final Map<UUID, ReplayState> replayStates = new HashMap<>();
     private final Set<UUID> pendingBedfightRespawns = new HashSet<>();
     private final Set<UUID> activeBedfightRespawnCountdowns = new HashSet<>();
 
@@ -46,6 +51,18 @@ public final class QueueManager {
     }
 
     public int count(String kit) { return queues.getOrDefault(normalize(kit), new LinkedHashSet<>()).size(); }
+
+    /** Number of participants currently fighting in an active match for the specified kit. */
+    public int playingCount(String kit) {
+        String id = normalize(kit);
+        Set<Match> uniqueMatches = Collections.newSetFromMap(new IdentityHashMap<>());
+        uniqueMatches.addAll(matches.values());
+        int count = 0;
+        for (Match match : uniqueMatches) {
+            if (match != null && match.onArena() && !match.finishing() && match.kitId().equalsIgnoreCase(id)) count += 2;
+        }
+        return count;
+    }
     public int totalCount() { return queues.values().stream().mapToInt(Set::size).sum(); }
     /** Number of distinct players currently waiting in at least one solo queue. */
     public int queueingPlayersCount() {
@@ -61,21 +78,15 @@ public final class QueueManager {
     public Match getMatch(UUID uuid) { return matches.get(uuid); }
 
     public void toggle(Player player, String kitId) {
+        toggle(player, kitId, 1);
+    }
+
+    /** Toggles a kit queue and keeps the player on the originating queue-dialog page. */
+    public void toggle(Player player, String kitId, int reopenPage) {
         String id = normalize(kitId);
         if (!plugin.getKitManager().exists(id)) return;
         UUID uuid = player.getUniqueId();
-        if (plugin.getTournamentManager() != null && plugin.getTournamentManager().isRegistered(uuid)) {
-            Texts.send(player, plugin.getConfig().getString("tournaments.messages.unable-state", "&6unable to execute this in ur current state"));
-            return;
-        }
-        if (plugin.getPartyManager() != null && plugin.getPartyManager().getParty(uuid) != null) {
-            Texts.send(player, "Leave your party before joining or leaving solo queues.");
-            return;
-        }
-        if (isInMatch(uuid)) {
-            Texts.send(player, "You cannot change queues while in a match.");
-            return;
-        }
+        if (!canChangeQueue(player)) return;
 
         LinkedHashSet<String> selected = playerQueues.computeIfAbsent(uuid, ignored -> new LinkedHashSet<>());
         if (selected.contains(id)) {
@@ -91,32 +102,122 @@ public final class QueueManager {
                 times.remove(id);
                 if (times.isEmpty()) queuedAt.remove(uuid);
             }
-            Texts.send(player, "Dequeued from &b" + plugin.getKitManager().getDisplayName(id) + "&r.");
         } else {
             selected.add(id);
             queues.computeIfAbsent(id, ignored -> new LinkedHashSet<>()).add(uuid);
             queuedAt.computeIfAbsent(uuid, ignored -> new LinkedHashMap<>()).put(id, System.currentTimeMillis());
-            Texts.send(player, "Queued for &b" + plugin.getKitManager().getDisplayName(id) + "&r.");
         }
 
         tryMatchAll();
         updateQueueActionBar(player);
         if (!isInMatch(uuid)) {
             Bukkit.getScheduler().runTaskLater(plugin, () -> {
-                if (player.isOnline() && !isInMatch(uuid)) plugin.openQueueDialog(player, false);
+                if (player.isOnline() && !isInMatch(uuid)) plugin.openQueueDialog(player, false, reopenPage);
             }, 1L);
         }
     }
 
-    /** Starts a direct duel through the exact same arena, kit, countdown and result flow as solo matchmaking. */
-    public boolean startDuel(Player first, Player second, String kitId) {
+    /** Adds a player to a queue without toggling them out or reopening the queue dialog. */
+    public boolean joinQueue(Player player, String kitId) {
+        if (player == null || !player.isOnline()) return false;
         String id = normalize(kitId);
+        if (!plugin.getKitManager().exists(id) || !canChangeQueue(player)) return false;
+        UUID uuid = player.getUniqueId();
+        if (isQueued(uuid, id)) return true;
+
+        playerQueues.computeIfAbsent(uuid, ignored -> new LinkedHashSet<>()).add(id);
+        queues.computeIfAbsent(id, ignored -> new LinkedHashSet<>()).add(uuid);
+        queuedAt.computeIfAbsent(uuid, ignored -> new LinkedHashMap<>()).put(id, System.currentTimeMillis());
+        tryMatchAll();
+        updateQueueActionBar(player);
+        return true;
+    }
+
+    private boolean canChangeQueue(Player player) {
+        UUID uuid = player.getUniqueId();
+        if (plugin.getTournamentManager() != null && plugin.getTournamentManager().isRegistered(uuid)) {
+            Texts.send(player, plugin.getConfig().getString("tournaments.messages.unable-state", "&6unable to execute this in ur current state"));
+            return false;
+        }
+        if (plugin.getPartyManager() != null && plugin.getPartyManager().getParty(uuid) != null) {
+            Texts.send(player, "Leave your party before joining or leaving solo queues.");
+            return false;
+        }
+        if (isInMatch(uuid)) {
+            Texts.send(player, "You cannot change queues while in a match.");
+            return false;
+        }
+        return true;
+    }
+
+    public ReplayState getReplayState(UUID playerId) {
+        return playerId == null ? null : replayStates.get(playerId);
+    }
+
+    /** Executes the latest match's Play Again item. */
+    public void usePlayAgain(Player player) {
+        if (player == null || !player.isOnline()) return;
+        ReplayState state = replayStates.get(player.getUniqueId());
+        if (state == null) {
+            plugin.removePlayAgainItem(player);
+            return;
+        }
+        if (state.type == ReplayType.QUEUE) {
+            if (joinQueue(player, state.kitId)) {
+                replayStates.remove(player.getUniqueId(), state);
+                plugin.removePlayAgainItem(player);
+            }
+            return;
+        }
+
+        Player opponent = Bukkit.getPlayer(state.opponentId);
+        if (opponent == null || !opponent.isOnline()) {
+            Texts.send(player, "Your last duel opponent is offline.");
+            return;
+        }
+        if (plugin.getDuelManager() != null) {
+            plugin.getDuelManager().openKitSelectionMenu(player, opponent);
+        }
+    }
+
+    /** Starts a default first-to-one direct duel on a random eligible map. */
+    public boolean startDuel(Player first, Player second, String kitId) {
+        return startDuel(first, second, kitId, 1, null);
+    }
+
+    /** Starts a configured direct duel through the existing solo match lifecycle. A null map selects randomly. */
+    public boolean startDuel(Player first, Player second, String kitId, int roundsToWin, String arenaId) {
+        return startDuelInternal(first, second, normalize(kitId), roundsToWin, arenaId, null, null, null);
+    }
+
+    /** Starts a direct duel using the challenger's saved custom-kit snapshot for both participants. */
+    public boolean startCustomKitDuel(Player first, Player second, KitData customKit, String customKitName,
+                                      String sourceKitId, int roundsToWin, String arenaId) {
+        return startCustomKitDuel(first, second, customKit, customKitName, sourceKitId, roundsToWin, arenaId, null);
+    }
+
+    public boolean startCustomKitDuel(Player first, Player second, KitData customKit, String customKitName,
+                                      String sourceKitId, int roundsToWin, String arenaId,
+                                      CustomKitManager.CustomKitRules customKitRules) {
+        if (customKit == null) return false;
+        String source = sourceKitId == null || sourceKitId.isBlank() ? null : normalize(sourceKitId);
+        return startDuelInternal(first, second, source, roundsToWin, arenaId, customKit, customKitName, source, customKitRules);
+    }
+
+    private boolean startDuelInternal(Player first, Player second, String kitId, int roundsToWin, String arenaId,
+                                      KitData customKit, String customKitName, String sourceKitId) {
+        return startDuelInternal(first, second, kitId, roundsToWin, arenaId, customKit, customKitName, sourceKitId, null);
+    }
+
+    private boolean startDuelInternal(Player first, Player second, String kitId, int roundsToWin, String arenaId,
+                                      KitData customKit, String customKitName, String sourceKitId,
+                                      CustomKitManager.CustomKitRules customKitRules) {
         if (first == null || second == null || !first.isOnline() || !second.isOnline()) return false;
         if (first.getUniqueId().equals(second.getUniqueId())) {
             Texts.send(first, "You cannot duel yourself.");
             return false;
         }
-        if (!plugin.getKitManager().exists(id)) {
+        if (customKit == null && (kitId == null || !plugin.getKitManager().exists(kitId))) {
             Texts.send(first, "That kit no longer exists.");
             return false;
         }
@@ -140,18 +241,49 @@ public final class QueueManager {
             Texts.send(second, "Both players must leave their parties before dueling.");
             return false;
         }
-        ArenaData arena = plugin.getArenaManager().acquireAvailable(id);
+
+        ArenaData arena;
+        if (customKit == null) {
+            arena = arenaId == null || arenaId.isBlank()
+                    ? plugin.getArenaManager().acquireRandomAvailableForDuel(kitId)
+                    : plugin.getArenaManager().acquireAvailableForDuel(kitId, arenaId);
+        } else {
+            boolean bedfight = customKitRules != null && customKitRules.isEnabled(KitRulesManager.Rule.BEDFIGHT);
+            arena = arenaId == null || arenaId.isBlank()
+                    ? plugin.getArenaManager().acquireRandomAvailableForCustomKit(sourceKitId, bedfight)
+                    : plugin.getArenaManager().acquireAvailableForCustomKit(sourceKitId, arenaId, bedfight);
+        }
         if (arena == null) {
-            Texts.send(first, "No enabled arena is available for this duel right now.");
-            Texts.send(second, "No enabled arena is available for this duel right now.");
+            String unavailableMessage = arenaId == null || arenaId.isBlank()
+                    ? "No enabled arena is available for this duel right now."
+                    : "The selected map is no longer available for this duel. Please send a new request with another map.";
+            Texts.send(first, unavailableMessage);
+            Texts.send(second, unavailableMessage);
             return false;
         }
+
+        String effectiveKitId = kitId;
+        if (customKit != null && (effectiveKitId == null || !plugin.getKitManager().exists(effectiveKitId))) {
+            // A custom kit is independent of preset arena restrictions. Keep its source kit ID
+            // when valid; scratch kits use any existing built-in ID as the match context key.
+            effectiveKitId = plugin.getKitManager().getKitIds().stream().findFirst().orElse(null);
+        }
+        if (effectiveKitId == null || !plugin.getKitManager().exists(effectiveKitId)) {
+            plugin.getArenaManager().release(arena);
+            Texts.send(first, "No compatible base kit is available for this custom-kit duel.");
+            Texts.send(second, "No compatible base kit is available for this custom-kit duel.");
+            return false;
+        }
+
         removeFromAllQueues(first.getUniqueId());
         removeFromAllQueues(second.getUniqueId());
-        startMatch(first.getUniqueId(), second.getUniqueId(), id, arena, false);
+        startMatch(first.getUniqueId(), second.getUniqueId(), effectiveKitId, arena, false, customKit, customKitName, customKitRules);
         Match directMatch = matches.get(first.getUniqueId());
-        if (directMatch != null) directMatch.setRoundsToWin(1);
-        return true;
+        if (directMatch != null) {
+            directMatch.setDirectDuel(true);
+            directMatch.setRoundsToWin(Math.max(1, Math.min(25, roundsToWin)));
+        }
+        return directMatch != null;
     }
 
     /**
@@ -180,7 +312,7 @@ public final class QueueManager {
         return true;
     }
 
-    /** Refreshes actionbars while queued; the most recently selected queue is shown if multi-queueing. */
+    /** Refreshes actionbars while queued, showing every active kit queue and its elapsed time. */
     public void updateQueueActionBars() {
         for (UUID uuid : new ArrayList<>(queuedAt.keySet())) {
             Player player = Bukkit.getPlayer(uuid);
@@ -199,15 +331,20 @@ public final class QueueManager {
             player.sendActionBar(Component.empty());
             return;
         }
-        Map.Entry<String, Long> primary = null;
-        for (Map.Entry<String, Long> entry : times.entrySet()) primary = entry;
-        if (primary == null || !plugin.getKitManager().exists(primary.getKey())) {
+        long now = System.currentTimeMillis();
+        StringBuilder actionBar = new StringBuilder();
+        for (Map.Entry<String, Long> entry : times.entrySet()) {
+            if (!plugin.getKitManager().exists(entry.getKey())) continue;
+            if (actionBar.length() > 0) actionBar.append(" &7, ");
+            long elapsedSeconds = Math.max(0L, (now - entry.getValue()) / 1000L);
+            String kitName = plugin.getKitManager().getDisplayName(entry.getKey());
+            actionBar.append("&6Queuing for ").append(kitName).append(" &9").append(elapsedSeconds).append("s");
+        }
+        if (actionBar.length() == 0) {
             player.sendActionBar(Component.empty());
             return;
         }
-        long elapsedSeconds = Math.max(0L, (System.currentTimeMillis() - primary.getValue()) / 1000L);
-        String kitName = plugin.getKitManager().getDisplayName(primary.getKey());
-        player.sendActionBar(Texts.component("&6Queueing for " + kitName + " &9" + elapsedSeconds + "s"));
+        player.sendActionBar(Texts.component(actionBar.toString()));
     }
 
     public void tryMatchAll() {
@@ -231,7 +368,9 @@ public final class QueueManager {
                 }
                 if (first == null || second == null) break;
                 ArenaData arena = plugin.getArenaManager().acquireAvailableForQueue(kitId);
-                if (arena == null) return;
+                // Only this kit is blocked by the lack of a free arena. Continue checking
+                // the remaining kit queues so one full arena pool cannot stall matchmaking.
+                if (arena == null) break;
                 startMatch(first, second, kitId, arena, true);
                 members = queues.get(kitId);
                 if (members == null) break;
@@ -240,6 +379,17 @@ public final class QueueManager {
     }
 
     private void startMatch(UUID firstId, UUID secondId, String kitId, ArenaData arena, boolean trackStats) {
+        startMatch(firstId, secondId, kitId, arena, trackStats, null, null);
+    }
+
+    private void startMatch(UUID firstId, UUID secondId, String kitId, ArenaData arena, boolean trackStats,
+                            KitData customKit, String customKitName) {
+        startMatch(firstId, secondId, kitId, arena, trackStats, customKit, customKitName, null);
+    }
+
+    private void startMatch(UUID firstId, UUID secondId, String kitId, ArenaData arena, boolean trackStats,
+                            KitData customKit, String customKitName,
+                            CustomKitManager.CustomKitRules customKitRules) {
         Player first = Bukkit.getPlayer(firstId);
         Player second = Bukkit.getPlayer(secondId);
         if (first == null || second == null || !first.isOnline() || !second.isOnline()) {
@@ -252,11 +402,14 @@ public final class QueueManager {
         removeFromAllQueues(firstId);
         removeFromAllQueues(secondId);
         Match match = new Match(firstId, secondId, kitId, arena);
+        match.setCustomKit(customKit, customKitName);
+        match.setCustomKitRules(customKitRules);
         match.setStatsTracked(trackStats);
         match.setBedfight(arena.bedfightEnabled());
         // Bedfight uses beds/lives as its win condition. A destroyed bed followed by a death
         // must finish the match instead of entering another configured round.
-        match.setRoundsToWin(match.bedfight() ? 1 : plugin.getKitRulesManager().roundsToWin(kitId));
+        match.setRoundsToWin(match.bedfight() ? 1 : customKitRules != null
+                ? customKitRules.roundsToWin() : plugin.getKitRulesManager().roundsToWin(kitId));
         matches.put(firstId, match);
         matches.put(secondId, match);
         returnLocations.put(firstId, first.getLocation().clone());
@@ -272,8 +425,8 @@ public final class QueueManager {
         second.setVelocity(new org.bukkit.util.Vector(0, 0, 0));
         showMatchFound(first);
         showMatchFound(second);
-        sendMatchStatics(first, second, arena, kitId);
-        sendMatchStatics(second, first, arena, kitId);
+        sendMatchStatics(first, second, arena, kitId, customKitName);
+        sendMatchStatics(second, first, arena, kitId, customKitName);
 
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             if (!isActiveCountdown(match)) return;
@@ -285,8 +438,8 @@ public final class QueueManager {
             // Close a menu/dialog again in case the player reopened one during the title delay.
             match.setArenaTeleportInProgress(true);
             try {
-                prepareForMatch(delayedFirst, match.kitId(), match.arena().spawnOne());
-                prepareForMatch(delayedSecond, match.kitId(), match.arena().spawnTwo());
+                prepareForMatch(delayedFirst, match, match.arena().spawnOne());
+                prepareForMatch(delayedSecond, match, match.arena().spawnTwo());
             } finally {
                 match.setArenaTeleportInProgress(false);
             }
@@ -318,7 +471,7 @@ public final class QueueManager {
         }
     }
 
-    private void sendMatchStatics(Player recipient, Player opponent, ArenaData arena, String kitId) {
+    private void sendMatchStatics(Player recipient, Player opponent, ArenaData arena, String kitId, String customKitName) {
         if (!plugin.getConfig().getBoolean("match-statics.enabled", true)) return;
 
         int opponentWins = plugin.getLeaderboardManager()
@@ -353,7 +506,7 @@ public final class QueueManager {
                     .replace("%their_rank%", opponentRank)
                     .replace("%opponent_ping%", opponentPing)
                     .replace("%their_ping%", opponentPing)
-                    .replace("%kit%", plugin.getKitManager().getDisplayName(kitId))
+                    .replace("%kit%", customKitName == null ? plugin.getKitManager().getDisplayName(kitId) : customKitName)
                     .replace("%player_name%", recipient.getName())
                     .replace("%player_rank%", recipientRank)
                     .replace("%player_ping%", Integer.toString(Math.max(0, recipient.getPing())));
@@ -421,10 +574,32 @@ public final class QueueManager {
     }
 
     private void prepareForMatch(Player player, String kitId, Location spawn) {
+        prepareForMatch(player, kitId, null, spawn);
+    }
+
+    private void prepareForMatch(Player player, Match match, Location spawn) {
+        prepareForMatch(player, match.kitId(), match.customKit(), spawn,
+                match.customKitRules() != null
+                        ? match.customKitRules().isEnabled(KitRulesManager.Rule.UNLIMITED_HUNGER)
+                        : plugin.getKitRulesManager().enabled(match.kitId(), KitRulesManager.Rule.UNLIMITED_HUNGER));
+    }
+
+    private void prepareForMatch(Player player, String kitId, KitData customKit, Location spawn) {
+        prepareForMatch(player, kitId, customKit, spawn,
+                plugin.getKitRulesManager().enabled(kitId, KitRulesManager.Rule.UNLIMITED_HUNGER));
+    }
+
+    private void prepareForMatch(Player player, String kitId, KitData customKit, Location spawn, boolean unlimitedHunger) {
         player.closeInventory();
         player.closeDialog();
         player.setGameMode(GameMode.SURVIVAL);
-        if (!plugin.getKitProfileManager().applySelected(player, kitId)) {
+        if (customKit != null) {
+            player.getInventory().clear();
+            player.getInventory().setStorageContents(customKit.contents());
+            player.getInventory().setArmorContents(customKit.armor());
+            ItemStack offhand = customKit.offhand();
+            player.getInventory().setItemInOffHand(offhand == null ? new ItemStack(Material.AIR) : offhand);
+        } else if (!plugin.getKitProfileManager().applySelected(player, kitId)) {
             plugin.getKitManager().apply(player.getInventory(), kitId);
         }
         if (plugin.getCosmeticsManager() != null) plugin.getCosmeticsManager().applyArmorTrims(player);
@@ -433,35 +608,99 @@ public final class QueueManager {
             player.setHealth(Math.min(maxHealth, 20.0));
         }
         player.setFoodLevel(20);
-        // Start the match with no carried-over exhaustion. When Unlimited Hunger is off,
-        // zero saturation exposes vanilla hunger behavior immediately; afterward VPRAC must
-        // not refill food, saturation, or exhaustion for this kit.
         player.setExhaustion(0.0f);
-        player.setSaturation(plugin.getKitRulesManager().enabled(kitId,
-                com.vprac.kit.KitRulesManager.Rule.UNLIMITED_HUNGER) ? 20.0f : 0.0f);
+        player.setSaturation(unlimitedHunger ? 20.0f : 0.0f);
         player.setFireTicks(0);
         player.setFallDistance(0.0f);
         player.setAllowFlight(false);
         player.setGravity(true);
-        // Keep participants invulnerable until the 3-2-1 countdown reaches Start!.
         player.setInvulnerable(true);
         player.teleport(spawn);
     }
 
     public void maintainMatchNeeds() {
+        Set<Match> checked = Collections.newSetFromMap(new IdentityHashMap<>());
         for (UUID uuid : new ArrayList<>(matches.keySet())) {
-            Player player = Bukkit.getPlayer(uuid);
             Match match = matches.get(uuid);
-            if (player == null || !player.isOnline() || player.isDead() || match == null) continue;
+            if (match == null) continue;
+            if (checked.add(match)) checkMatchTimeLimit(match);
+            if (match.finishing()) continue;
 
-            if (match.onArena()) plugin.maintainKitHunger(player, match.kitId());
+            Player player = Bukkit.getPlayer(uuid);
+            if (player == null || !player.isOnline() || player.isDead()) continue;
+            if (match.onArena()) plugin.maintainKitHunger(player, match);
 
             // NexPractice should protect participants during the start countdown, not during active combat.
             if (match.onArena() && !match.countdown() && !match.finishing() && player.isInvulnerable()) {
-                // Countdown protection ends as soon as active arena combat begins.
                 player.setInvulnerable(false);
             }
         }
+    }
+
+    private int matchTimeLimitSeconds() {
+        return Math.max(1, Math.min(600, plugin.getConfig().getInt("match-time-limit-seconds", 600)));
+    }
+
+    private void checkMatchTimeLimit(Match match) {
+        if (match.finishing() || !match.onArena() || match.countdown() || match.roundTransitioning()
+                || match.startedAtMillis() <= 0L) return;
+        long elapsed = System.currentTimeMillis() - match.startedAtMillis();
+        if (elapsed < matchTimeLimitSeconds() * 1000L) return;
+        resolveMatchTimeLimit(match);
+    }
+
+    private void resolveMatchTimeLimit(Match match) {
+        // A time limit always produces a draw. It must never award a win/loss, rank progress,
+        // streak changes, or a duel victory merely because one player has a higher score.
+        finishMatchDraw(match);
+    }
+
+    private void finishMatchDraw(Match match) {
+        if (match.finishing()) return;
+        match.setFinishing(true);
+        match.setCountdown(false);
+        match.setRoundTransitioning(false);
+        if (match.directDuel()) {
+            replayStates.put(match.first(), ReplayState.duel(match.second()));
+            replayStates.put(match.second(), ReplayState.duel(match.first()));
+        } else if (match.statsTracked()) {
+            replayStates.put(match.first(), ReplayState.queue(match.kitId()));
+            replayStates.put(match.second(), ReplayState.queue(match.kitId()));
+        }
+        if (plugin.getMatchSpectatorManager() != null) plugin.getMatchSpectatorManager().endSpectatorsForMatch(match);
+        for (UUID uuid : List.of(match.first(), match.second())) {
+            Player player = Bukkit.getPlayer(uuid);
+            if (player == null || !player.isOnline()) continue;
+            Texts.send(player, "&eMatch ended in a draw because the time limit was reached.");
+            player.showTitle(Title.title(Texts.component("&a&l⌛ Draw! &7⌛"), Component.empty(),
+                    Title.Times.times(Duration.ofMillis(100), Duration.ofSeconds(2), Duration.ofMillis(200))));
+            player.sendActionBar(Component.empty());
+            clearForResult(player);
+            player.setInvulnerable(true);
+        }
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            finishPlayerAtLobby(match.first());
+            finishPlayerAtLobby(match.second());
+            plugin.getArenaManager().restoreSnapshot(match.arena(), restored -> {
+                if (!restored) {
+                    plugin.getLogger().warning("Arena " + match.arena().id() + " could not be restored after a timed-out draw; disabling it.");
+                    plugin.getArenaManager().setEnabled(match.arena().id(), false);
+                }
+                Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                    pendingDeathLocations.remove(match.first());
+                    pendingDeathLocations.remove(match.second());
+                    removeMatch(match);
+                    plugin.getArenaManager().release(match.arena());
+                    tryMatchAll();
+                    Consumer<UUID> tournamentCallback = tournamentCallbacks.remove(match);
+                    if (tournamentCallback != null) {
+                        // A timed-out tournament bout is a draw: TournamentManager receives no winner
+                        // and resolves the bracket's no-winner path rather than leaving it stuck.
+                        Bukkit.getScheduler().runTask(plugin, () -> tournamentCallback.accept(null));
+                    }
+                }, 2L);
+            });
+        }, 60L);
     }
 
     public void handleDeath(PlayerDeathEvent event) {
@@ -605,8 +844,8 @@ public final class QueueManager {
                 }
                 match.setArenaTeleportInProgress(true);
                 try {
-                    prepareForMatch(restoredFirst, match.kitId(), match.arena().spawnOne());
-                    prepareForMatch(restoredSecond, match.kitId(), match.arena().spawnTwo());
+                    prepareForMatch(restoredFirst, match, match.arena().spawnOne());
+                    prepareForMatch(restoredSecond, match, match.arena().spawnTwo());
                 } finally {
                     match.setArenaTeleportInProgress(false);
                 }
@@ -645,12 +884,34 @@ public final class QueueManager {
         match.setFinishing(true);
         match.setCountdown(false);
         match.setRoundTransitioning(false);
+        if (match.directDuel()) {
+            replayStates.put(winnerId, ReplayState.duel(loserId));
+            replayStates.put(loserId, ReplayState.duel(winnerId));
+        } else if (match.statsTracked()) {
+            replayStates.put(winnerId, ReplayState.queue(match.kitId()));
+            replayStates.put(loserId, ReplayState.queue(match.kitId()));
+        }
         if (plugin.getMatchSpectatorManager() != null) plugin.getMatchSpectatorManager().endSpectatorsForMatch(match);
         Player winner = Bukkit.getPlayer(winnerId);
         Player loser = Bukkit.getPlayer(loserId);
+        String rankUpMessage = null;
         if (match.statsTracked()) {
+            int winsBefore = plugin.getLeaderboardManager().getPlayerKitStats(winnerId, match.kitId()).wins();
+            KitRankProgression.RankLevel previousRank = KitRankProgression.currentLevel(winsBefore);
             plugin.getLeaderboardManager().recordWin(winnerId, winner == null ? null : winner.getName(), match.kitId());
+            int winsAfter = plugin.getLeaderboardManager().getPlayerKitStats(winnerId, match.kitId()).wins();
+            KitRankProgression.RankLevel reachedRank = KitRankProgression.currentLevel(winsAfter);
+            if (reachedRank != null && !reachedRank.equals(previousRank)) {
+                rankUpMessage = "&a🏆 &8» &fCongrats! You reached rank "
+                        + KitRankProgression.prefix(reachedRank) + " &f" + reachedRank.tier();
+            }
             plugin.getLeaderboardManager().recordLoss(loserId, loser == null ? null : loser.getName(), match.kitId(), loserDied);
+        }
+        if (winner != null && winner.isOnline() && rankUpMessage != null) {
+            String finalRankUpMessage = rankUpMessage;
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (winner.isOnline()) Texts.send(winner, finalRankUpMessage);
+            });
         }
 
         if (winner != null && winner.isOnline()) {
@@ -736,8 +997,7 @@ public final class QueueManager {
         Location finalTarget = target.clone();
 
         if (player.isDead()) {
-            // PlayerRespawnEvent consumes this location and uses it for the forced respawn.
-            pendingLobbyRespawnLocations.put(uuid, finalTarget);
+            // PlayerRespawnEvent consumes this location and uses it for the forced respawn.            pendingLobbyRespawnLocations.put(uuid, finalTarget);
             player.spigot().respawn();
             Bukkit.getScheduler().runTaskLater(plugin, () -> {
                 pendingLobbyRespawnLocations.remove(uuid);
@@ -787,16 +1047,98 @@ public final class QueueManager {
         plugin.getMatchVisibilityManager().detachPlayer(playerId);
         Match match = matches.get(playerId);
         if (match != null && !match.finishing()) {
-            String name = Optional.ofNullable(Bukkit.getOfflinePlayer(playerId).getName()).orElse(playerId.toString().substring(0, 8));
-            Player opponent = Bukkit.getPlayer(match.opponent(playerId));
-            if (opponent != null && opponent.isOnline()) Texts.send(opponent, "&7" + name + " forfeited");
-            finishMatch(match, match.opponent(playerId), playerId, false);
+            // Public queue matches are reserved as soon as Match Found is shown. If either
+            // participant disconnects before the first combat tick, the remaining player must
+            // not receive a free win: return them to the lobby and put them back in this queue.
+            if (match.statsTracked() && !match.directDuel() && match.countdown()
+                    && match.startedAtMillis() <= 0L && !tournamentCallbacks.containsKey(match)) {
+                handleMatchFoundDisconnect(match, playerId);
+            } else {
+                String name = Optional.ofNullable(Bukkit.getOfflinePlayer(playerId).getName()).orElse(playerId.toString().substring(0, 8));
+                Player opponent = Bukkit.getPlayer(match.opponent(playerId));
+                if (opponent != null && opponent.isOnline()) Texts.send(opponent, "&7" + name + " forfeited");
+                finishMatch(match, match.opponent(playerId), playerId, false);
+            }
         }
         returnLocations.remove(playerId);
         pendingDeathLocations.remove(playerId);
         pendingLobbyRespawnLocations.remove(playerId);
         pendingBedfightRespawns.remove(playerId);
         activeBedfightRespawnCountdowns.remove(playerId);
+    }
+
+    private void handleMatchFoundDisconnect(Match match, UUID disconnectedId) {
+        if (match == null || match.finishing()) return;
+        UUID remainingId = match.opponent(disconnectedId);
+        Player remaining = Bukkit.getPlayer(remainingId);
+        String departedName = Optional.ofNullable(Bukkit.getOfflinePlayer(disconnectedId).getName())
+                .orElse(disconnectedId.toString().substring(0, 8));
+
+        match.setFinishing(true);
+        match.setCountdown(false);
+        match.setRoundTransitioning(false);
+        if (plugin.getMatchSpectatorManager() != null) plugin.getMatchSpectatorManager().endSpectatorsForMatch(match);
+        if (remaining != null && remaining.isOnline()) {
+            remaining.setInvulnerable(true);
+            remaining.sendActionBar(Component.empty());
+            finishPlayerAtLobby(remainingId);
+            remaining.showTitle(Title.title(
+                    Texts.component("&6" + departedName + " left the matchmaking,"),
+                    Texts.component("&6Searching for another player!"),
+                    Title.Times.times(Duration.ofMillis(100), Duration.ofSeconds(3), Duration.ofMillis(150))));
+        }
+
+        // No player entered active combat, so no result, win/loss, rank progress or replay state is recorded.
+        Bukkit.getScheduler().runTaskLater(plugin, () -> plugin.getArenaManager().restoreSnapshot(match.arena(), restored -> {
+            if (!restored) {
+                plugin.getLogger().warning("Arena " + match.arena().id()
+                        + " could not be restored after a match-found disconnect; disabling it.");
+                plugin.getArenaManager().setEnabled(match.arena().id(), false);
+            }
+            returnLocations.remove(disconnectedId);
+            returnLocations.remove(remainingId);
+            pendingDeathLocations.remove(disconnectedId);
+            pendingDeathLocations.remove(remainingId);
+            pendingLobbyRespawnLocations.remove(disconnectedId);
+            pendingLobbyRespawnLocations.remove(remainingId);
+            removeMatch(match);
+            plugin.getArenaManager().release(match.arena());
+            if (remaining != null && remaining.isOnline()) {
+                remaining.setInvulnerable(false);
+                if (plugin.getPlayerPreferencesManager() != null) {
+                    plugin.getPlayerPreferencesManager().refreshScoreboard(remaining);
+                }
+                joinQueue(remaining, match.kitId());
+            }
+            tryMatchAll();
+        }), 1L);
+    }
+
+    public enum ReplayType { QUEUE, DUEL }
+
+    public static final class ReplayState {
+        private final ReplayType type;
+        private final String kitId;
+        private final UUID opponentId;
+
+        private ReplayState(ReplayType type, String kitId, UUID opponentId) {
+            this.type = type;
+            this.kitId = kitId;
+            this.opponentId = opponentId;
+        }
+
+        public ReplayType type() { return type; }
+        public String kitId() { return kitId; }
+        public UUID opponentId() { return opponentId; }
+
+        private static ReplayState queue(String kitId) {
+            return new ReplayState(ReplayType.QUEUE,
+                    kitId == null ? "" : kitId.toLowerCase(Locale.ROOT), null);
+        }
+
+        private static ReplayState duel(UUID opponentId) {
+            return new ReplayState(ReplayType.DUEL, null, opponentId);
+        }
     }
 
     public void restoreLobbyOnRespawn(PlayerRespawnEvent event) {
@@ -922,7 +1264,7 @@ public final class QueueManager {
 
         activeBedfightRespawnCountdowns.remove(uuid);
         player.clearTitle();
-        prepareForMatch(player, match.kitId(), spawn);
+        prepareForMatch(player, match, spawn);
         player.setInvulnerable(true);
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             Match current = matches.get(uuid);

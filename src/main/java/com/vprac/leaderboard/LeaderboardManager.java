@@ -74,9 +74,14 @@ public final class LeaderboardManager {
     }
 
     /** Per-player stats used by the lobby Stats chest. */
-    public record KitStats(int wins, int losses, int kills, int deaths) {
+    public record KitStats(int wins, int losses, int kills, int deaths, int currentKillstreak, int bestKillstreak) {
+        public KitStats(int wins, int losses, int kills, int deaths) {
+            this(wins, losses, kills, deaths, 0, 0);
+        }
         public double kdr() { return deaths == 0 ? kills : (double) kills / deaths; }
     }
+
+    public record StreakEntry(UUID uuid, String name, int bestKillstreak) { }
 
     public static final class Entry {
         private final UUID uuid;
@@ -149,9 +154,16 @@ public final class LeaderboardManager {
         String root = kitPath(uuid, kitId);
         data.set(root + ".played", true);
         data.set(root + ".wins", data.getInt(root + ".wins", 0) + 1);
+        int currentStreak = data.getInt(root + ".current-killstreak", 0) + 1;
+        int bestStreak = Math.max(data.getInt(root + ".best-killstreak", 0), currentStreak);
+        data.set(root + ".current-killstreak", currentStreak);
+        data.set(root + ".best-killstreak", bestStreak);
         incrementPeriodStat(uuid, kitId, "wins");
-        if (remoteStorage != null) remoteStorage.incrementStats(uuid, safeName(uuid, playerName), kitId,
-                Map.of("wins", 1), currentPeriodDelta("wins"));
+        if (remoteStorage != null) {
+            remoteStorage.incrementStats(uuid, safeName(uuid, playerName), kitId,
+                    Map.of("wins", 1), currentPeriodDelta("wins"));
+            remoteStorage.updateStreak(uuid, safeName(uuid, playerName), kitId, currentStreak, bestStreak);
+        }
         localMutationVersion++;
         saveQuietly("recording a win");
     }
@@ -172,8 +184,13 @@ public final class LeaderboardManager {
             oldLosses = Math.max(0, deaths - (deathAlreadyCounted ? 1 : 0));
         }
         data.set(root + ".losses", oldLosses + 1);
-        if (remoteStorage != null) remoteStorage.incrementStats(uuid, safeName(uuid, playerName), kitId,
-                Map.of("losses", 1), Map.of());
+        data.set(root + ".current-killstreak", 0);
+        int bestStreak = data.getInt(root + ".best-killstreak", 0);
+        if (remoteStorage != null) {
+            remoteStorage.incrementStats(uuid, safeName(uuid, playerName), kitId,
+                    Map.of("losses", 1), Map.of());
+            remoteStorage.updateStreak(uuid, safeName(uuid, playerName), kitId, 0, bestStreak);
+        }
         localMutationVersion++;
         saveQuietly("recording a loss");
     }
@@ -185,7 +202,34 @@ public final class LeaderboardManager {
         int kills = data.getInt(root + ".kills", 0);
         int deaths = data.getInt(root + ".deaths", 0);
         int losses = data.getInt(root + ".losses", deaths);
-        return new KitStats(wins, losses, kills, deaths);
+        int currentStreak = data.getInt(root + ".current-killstreak", 0);
+        int bestStreak = data.getInt(root + ".best-killstreak", 0);
+        return new KitStats(wins, losses, kills, deaths, currentStreak, bestStreak);
+    }
+
+    /** Returns the highest recorded queue-match win streaks for one kit. Duels and party matches never update these values. */
+    public List<StreakEntry> topKillstreaks(String kitId, int amount) {
+        if (!validKitId(kitId) || amount <= 0) return List.of();
+        String normalized = kitId.toLowerCase(Locale.ROOT);
+        ConfigurationSection players = data.getConfigurationSection("players");
+        if (players == null) return List.of();
+        List<StreakEntry> entries = new ArrayList<>();
+        for (String rawUuid : players.getKeys(false)) {
+            UUID uuid;
+            try { uuid = UUID.fromString(rawUuid); } catch (IllegalArgumentException ignored) { continue; }
+            String root = "players." + rawUuid;
+            int best = data.getInt(root + ".kits." + normalized + ".best-killstreak", 0);
+            if (best <= 0) continue;
+            String name = data.getString(root + ".name");
+            if (name == null || name.isBlank()) {
+                OfflinePlayer offline = Bukkit.getOfflinePlayer(uuid);
+                name = offline.getName() == null ? rawUuid.substring(0, 8) : offline.getName();
+            }
+            entries.add(new StreakEntry(uuid, name, best));
+        }
+        entries.sort(Comparator.comparingInt(StreakEntry::bestKillstreak).reversed()
+                .thenComparing(StreakEntry::name, String.CASE_INSENSITIVE_ORDER));
+        return List.copyOf(entries.subList(0, Math.min(amount, entries.size())));
     }
 
     /** True if the player has completed or recorded a match in this kit. Legacy records are inferred from stats. */
@@ -576,7 +620,7 @@ public final class LeaderboardManager {
                 chosen = remoteValue;
             } else if (remoteValue == null) {
                 chosen = localValue;
-            } else if (Set.of("wins", "losses", "kills", "deaths").contains(key)
+            } else if (Set.of("wins", "losses", "kills", "deaths", "best-killstreak").contains(key)
                     && localValue instanceof Number localNumber && remoteValue instanceof Number remoteNumber) {
                 chosen = Math.max(localNumber.longValue(), remoteNumber.longValue());
             } else if (key.equals("played") && localValue instanceof Boolean localPlayed
@@ -628,9 +672,15 @@ public final class LeaderboardManager {
                     }
                 }
             }
+            String playerName = localPlayer.getString("name");
             if (!deltas.isEmpty() || !periodDeltas.isEmpty()) {
-                String playerName = localPlayer.getString("name");
                 target.incrementStats(uuid, playerName, rawKit, deltas, periodDeltas);
+            }
+            int localBestStreak = localKit.getInt("best-killstreak", 0);
+            int remoteBestStreak = remoteKit == null ? 0 : remoteKit.getInt("best-killstreak", 0);
+            if (localBestStreak > remoteBestStreak) {
+                target.updateStreak(uuid, playerName, rawKit,
+                        localKit.getInt("current-killstreak", 0), localBestStreak);
             }
         }
     }

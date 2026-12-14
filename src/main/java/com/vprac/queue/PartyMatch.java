@@ -1,6 +1,8 @@
 package com.vprac.queue;
 
 import com.vprac.arena.ArenaData;
+import com.vprac.kit.KitData;
+import com.vprac.kit.CustomKitManager;
 import org.bukkit.Location;
 import org.bukkit.scheduler.BukkitTask;
 
@@ -32,6 +34,9 @@ public final class PartyMatch {
     private final String kitId;
     private final ArenaData arena;
     private final Mode mode;
+    private KitData customKit;
+    private String customKitName;
+    private CustomKitManager.CustomKitRules customKitRules;
     private boolean finishing;
     private boolean countdown;
     /** True only after all online participants have been teleported to their arena spawns. */
@@ -40,12 +45,30 @@ public final class PartyMatch {
     private boolean arenaTeleportInProgress;
 
     public PartyMatch(UUID partyId, List<UUID> members, String kitId, ArenaData arena, Mode mode) {
+        this(partyId, members, kitId, arena, mode, null, null, null);
+    }
+
+    public PartyMatch(UUID partyId, List<UUID> members, String kitId, ArenaData arena, Mode mode,
+                      KitData customKit, String customKitName, CustomKitManager.CustomKitRules customKitRules) {
         this.partyId = partyId;
         this.members = List.copyOf(members);
         this.alive = new LinkedHashSet<>(members);
         this.kitId = kitId;
         this.arena = arena;
         this.mode = mode;
+        setCustomKit(customKit, customKitName);
+        this.customKitRules = customKitRules;
+    }
+
+    public KitData customKit() {
+        return customKit == null ? null : new KitData(customKit.id(), customKit.contents(), customKit.armor(), customKit.offhand(), customKit.icon());
+    }
+    public String customKitName() { return customKitName; }
+    public CustomKitManager.CustomKitRules customKitRules() { return customKitRules; }
+    public void setCustomKitRules(CustomKitManager.CustomKitRules rules) { this.customKitRules = rules; }
+    public void setCustomKit(KitData kit, String name) {
+        this.customKit = kit == null ? null : new KitData(kit.id(), kit.contents(), kit.armor(), kit.offhand(), kit.icon());
+        this.customKitName = name;
     }
 
     public UUID partyId() { return partyId; }
@@ -83,7 +106,7 @@ public final class PartyMatch {
     public Map<UUID, Location> pendingLobbyRespawns() { return pendingLobbyRespawns; }
     public Map<UUID, BukkitTask> returnTasks() { return returnTasks; }
     public long startedAtMillis() { return startedAtMillis; }
-    public void setStartedAtMillis(long startedAtMillis) { this.startedAtMillis = startedAtMillis; }
+    public void setStartedAtMillis(long startedAtMillis) { if (this.startedAtMillis == 0L && startedAtMillis > 0L) this.startedAtMillis = startedAtMillis; }
     public int kills(UUID uuid) { return matchKills.getOrDefault(uuid, 0); }
     public void recordKill(UUID uuid) { if (uuid != null) matchKills.merge(uuid, 1, Integer::sum); }
     public int roundsToWin() { return roundsToWin; }

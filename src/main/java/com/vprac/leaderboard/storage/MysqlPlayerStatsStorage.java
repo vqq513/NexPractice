@@ -47,12 +47,29 @@ public final class MysqlPlayerStatsStorage extends AbstractPlayerStatsStorage {
                     + "player_uuid CHAR(36) NOT NULL, player_name VARCHAR(32) NOT NULL, kit_id VARCHAR(32) NOT NULL, "
                     + "played BOOLEAN NOT NULL DEFAULT TRUE, wins BIGINT NOT NULL DEFAULT 0, losses BIGINT NOT NULL DEFAULT 0, "
                     + "kills BIGINT NOT NULL DEFAULT 0, deaths BIGINT NOT NULL DEFAULT 0, "
+                    + "current_killstreak BIGINT NOT NULL DEFAULT 0, best_killstreak BIGINT NOT NULL DEFAULT 0, "
                     + "PRIMARY KEY (player_uuid, kit_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS `" + periodsTable + "` ("
                     + "player_uuid CHAR(36) NOT NULL, kit_id VARCHAR(32) NOT NULL, period_type VARCHAR(8) NOT NULL, "
                     + "period_bucket VARCHAR(16) NOT NULL, wins BIGINT NOT NULL DEFAULT 0, kills BIGINT NOT NULL DEFAULT 0, "
                     + "deaths BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (player_uuid, kit_id, period_type, period_bucket)) "
                     + "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+            ensureColumn(connection, statsTable, "current_killstreak", "BIGINT NOT NULL DEFAULT 0");
+            ensureColumn(connection, statsTable, "best_killstreak", "BIGINT NOT NULL DEFAULT 0");
+        }
+    }
+
+    private void ensureColumn(Connection connection, String table, String column, String definition) throws SQLException {
+        String query = "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?";
+        try (PreparedStatement statement = connection.prepareStatement(query)) {
+            statement.setString(1, table);
+            statement.setString(2, column);
+            try (ResultSet result = statement.executeQuery()) {
+                if (result.next() && result.getInt(1) > 0) return;
+            }
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("ALTER TABLE `" + table + "` ADD COLUMN `" + column + "` " + definition);
         }
     }
 
@@ -63,7 +80,7 @@ public final class MysqlPlayerStatsStorage extends AbstractPlayerStatsStorage {
     @Override protected Map<String, String> loadAllNow() throws Exception {
         Map<String, YamlConfiguration> documents = new LinkedHashMap<>();
         try (Connection connection = connect(); Statement statement = connection.createStatement()) {
-            try (ResultSet rows = statement.executeQuery("SELECT player_uuid, player_name, kit_id, played, wins, losses, kills, deaths FROM `" + statsTable + "`")) {
+            try (ResultSet rows = statement.executeQuery("SELECT player_uuid, player_name, kit_id, played, wins, losses, kills, deaths, current_killstreak, best_killstreak FROM `" + statsTable + "`")) {
                 while (rows.next()) {
                     String uuid = rows.getString("player_uuid");
                     String kit = rows.getString("kit_id").toLowerCase(Locale.ROOT);
@@ -75,6 +92,8 @@ public final class MysqlPlayerStatsStorage extends AbstractPlayerStatsStorage {
                     yaml.set(root + ".losses", rows.getLong("losses"));
                     yaml.set(root + ".kills", rows.getLong("kills"));
                     yaml.set(root + ".deaths", rows.getLong("deaths"));
+                    yaml.set(root + ".current-killstreak", rows.getLong("current_killstreak"));
+                    yaml.set(root + ".best-killstreak", rows.getLong("best_killstreak"));
                 }
             }
             try (ResultSet rows = statement.executeQuery("SELECT player_uuid, kit_id, period_type, period_bucket, wins, kills, deaths FROM `" + periodsTable + "`")) {
@@ -142,6 +161,22 @@ public final class MysqlPlayerStatsStorage extends AbstractPlayerStatsStorage {
         }
     }
 
+    @Override protected void updateStreakNow(UUID uuid, String playerName, String kitId,
+                                               int currentStreak, int bestStreak) throws Exception {
+        String sql = "INSERT INTO `" + statsTable + "` (player_uuid, player_name, kit_id, played, current_killstreak, best_killstreak) "
+                + "VALUES (?, ?, ?, TRUE, ?, ?) ON DUPLICATE KEY UPDATE "
+                + "player_name=VALUES(player_name), played=TRUE, current_killstreak=VALUES(current_killstreak), "
+                + "best_killstreak=GREATEST(best_killstreak, VALUES(best_killstreak))";
+        try (Connection connection = connect(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, uuid.toString());
+            statement.setString(2, safeName(playerName, uuid));
+            statement.setString(3, kitId.toLowerCase(Locale.ROOT));
+            statement.setLong(4, Math.max(0, currentStreak));
+            statement.setLong(5, Math.max(currentStreak, bestStreak));
+            statement.executeUpdate();
+        }
+    }
+
     @Override protected void updateNameNow(UUID uuid, String playerName) throws Exception {
         try (Connection connection = connect(); PreparedStatement statement = connection.prepareStatement(
                 "UPDATE `" + statsTable + "` SET player_name=? WHERE player_uuid=?")) {
@@ -168,12 +203,14 @@ public final class MysqlPlayerStatsStorage extends AbstractPlayerStatsStorage {
                     for (String kit : kits.getKeys(false)) {
                         ConfigurationSection data = kits.getConfigurationSection(kit);
                         if (data == null) continue;
-                        String sql = "INSERT INTO `" + statsTable + "` (player_uuid, player_name, kit_id, played, wins, losses, kills, deaths) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+                        String sql = "INSERT INTO `" + statsTable + "` (player_uuid, player_name, kit_id, played, wins, losses, kills, deaths, current_killstreak, best_killstreak) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
                         try (PreparedStatement statement = connection.prepareStatement(sql)) {
                             statement.setString(1, uuid.toString()); statement.setString(2, playerName); statement.setString(3, kit.toLowerCase(Locale.ROOT));
                             statement.setBoolean(4, data.getBoolean("played", true));
                             statement.setLong(5, data.getLong("wins", 0)); statement.setLong(6, data.getLong("losses", 0));
                             statement.setLong(7, data.getLong("kills", 0)); statement.setLong(8, data.getLong("deaths", 0));
+                            statement.setLong(9, data.getLong("current-killstreak", 0));
+                            statement.setLong(10, data.getLong("best-killstreak", 0));
                             statement.executeUpdate();
                         }
                         ConfigurationSection periods = data.getConfigurationSection("periods");

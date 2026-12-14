@@ -165,7 +165,7 @@ public final class ArenaManager {
                     arena.setEnabled(false);
                     // A malformed copy entry disables the runtime template but does not overwrite
                     // the saved enabled intent. Keep all metadata for recovery/manual repair.
-                    plugin.getLogger().severe("Arena " + id + " copy " + index + " has no saved offset. The template is disabled in memory to avoid allocating an untracked physical region; saved metadata was preserved. Inspect arenas.yml and arena-snapshots before repairing copies in /varenamenu.");
+                    plugin.getLogger().severe("Arena " + id + " copy " + index + " has no saved offset. The template is disabled in memory to avoid allocating an untracked physical region; saved metadata was preserved. Inspect arenas.yml and arena-snapshots before repairing copies in /nx admin arenas menu.");
                     break;
                 }
                 int dx = config.getInt(offsetPath + ".x");
@@ -240,7 +240,7 @@ public final class ArenaManager {
         pendingCopy.setEnabled(false);
         copies.add(pendingCopy);
         saveArena(template);
-        plugin.getLogger().warning("Recovered interrupted creation of " + pendingCopy.instanceKey() + " as disabled. Reduce the copy count in /varenamenu to restore its original destination blocks.");
+        plugin.getLogger().warning("Recovered interrupted creation of " + pendingCopy.instanceKey() + " as disabled. Reduce the copy count in /nx admin arenas menu to restore its original destination blocks.");
     }
 
     private void disableArenaPreservingPending(ArenaData template) {
@@ -437,8 +437,8 @@ public final class ArenaManager {
         if (!arena.hasRegion()) return "the arena border is not saved";
         if (Bukkit.getWorld(arena.regionWorld()) == null) return "the arena world '" + arena.regionWorld() + "' is not loaded";
         if (arena.spawnOne() == null || arena.spawnTwo() == null || !arena.ready()) return "both standard spawns must be saved inside the arena border";
-        if (arena.bedA() == null || arena.bedB() == null) return "both Bedfight beds are not set; run /varena bedsetup " + arena.id();
-        if (!arena.hasBedVoid() || !arena.regionWorld().equals(arena.bedVoidWorld())) return "the Bedfight void region is not set in the arena world; run /varena bedsetvoid " + arena.id();
+        if (arena.bedA() == null || arena.bedB() == null) return "both Bedfight beds are not set; run /nx admin arenas bedfight setup " + arena.id();
+        if (!arena.hasBedVoid() || !arena.regionWorld().equals(arena.bedVoidWorld())) return "the Bedfight void region is not set in the arena world; run /nx admin arenas bedfight setvoid " + arena.id();
         if (!arena.bedfightReady()) return "saved bed locations or void bounds are invalid or outside the configured arena world";
         if (!hasUsableSnapshot(id)) return "the arena snapshot is missing or empty; restore/recapture it before enabling Bedfight";
         List<ArenaData> physical = instances.getOrDefault(normalize(id), List.of());
@@ -997,8 +997,7 @@ public final class ArenaManager {
         ArenaData arena = get(normalized);
         if (arena == null || isInUse(normalized) || copiesBusy.contains(normalized) || !copiesBusy.isEmpty()
                 || deleting.contains(normalized) || snapshotsBusy.contains(normalized) || recovering.contains(normalized)) return false;
-        deleting.add(normalized);
-        arena.setEnabled(false);
+        deleting.add(normalized);        arena.setEnabled(false);
         arena.setConfiguredEnabled(false);
         setInstancesEnabled(normalized, false);
         saveArena(arena);
@@ -1059,6 +1058,194 @@ public final class ArenaManager {
     public ArenaData acquireAvailable() { return acquireAvailable(null, false, false); }
     /** Direct duels intentionally do not enter the queue-only Bedfight mode. */
     public ArenaData acquireAvailable(String kitId) { return acquireAvailable(kitId, false, false); }
+
+    /**
+     * Lists enabled, configured non-Bedfight maps that support this kit. A map remains selectable
+     * while all of its physical copies are temporarily busy; availability is checked again when
+     * the accepted duel reserves its arena.
+     */
+    public List<ArenaData> getDuelMapsForKit(String kitId) {
+        if (startupRecoveryPending || kitId == null) return List.of();
+        List<ArenaData> result = new ArrayList<>();
+        for (Map.Entry<String, List<ArenaData>> entry : instances.entrySet()) {
+            String templateId = entry.getKey();
+            ArenaData template = arenas.get(templateId);
+            if (template == null || !template.enabled() || template.bedfightEnabled()
+                    || !template.supportsKit(kitId) || deleting.contains(templateId)
+                    || copiesBusy.contains(templateId) || recovering.contains(templateId)
+                    || !hasUsableSnapshot(templateId)) continue;
+            boolean hasUsableCopy = entry.getValue().stream().anyMatch(copy -> copy.ready()
+                    && copy.operational() && copy.enabled() && !copy.bedfightEnabled()
+                    && copy.supportsKit(kitId));
+            if (hasUsableCopy) result.add(template);
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    public List<ArenaData> getDuelMapsForCustomKit(String sourceKitId) {
+        return getDuelMapsForCustomKit(sourceKitId, false);
+    }
+
+    /** Lists all enabled custom-kit maps in the requested mode, independent of preset kit restrictions. */
+    public List<ArenaData> getDuelMapsForCustomKit(String sourceKitId, boolean bedfight) {
+        if (startupRecoveryPending) return List.of();
+        List<ArenaData> result = new ArrayList<>();
+        for (Map.Entry<String, List<ArenaData>> entry : instances.entrySet()) {
+            String templateId = entry.getKey();
+            ArenaData template = arenas.get(templateId);
+            if (template == null || !template.enabled() || template.bedfightEnabled() != bedfight
+                    || (bedfight && !template.bedfightReady())
+                    || deleting.contains(templateId) || copiesBusy.contains(templateId) || recovering.contains(templateId)
+                    || !hasUsableSnapshot(templateId)) continue;
+            boolean hasUsableCopy = entry.getValue().stream().anyMatch(copy -> copy.ready() && copy.operational()
+                    && copy.enabled() && copy.bedfightEnabled() == bedfight && (!bedfight || copy.bedfightReady()));
+            if (hasUsableCopy) result.add(template);
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    public ArenaData acquireRandomAvailableForCustomKit(String sourceKitId) {
+        return acquireRandomAvailableForCustomKit(sourceKitId, false);
+    }
+
+    /** Randomly reserves a ready custom-kit arena copy, optionally in BedFight mode. */
+    public ArenaData acquireRandomAvailableForCustomKit(String sourceKitId, boolean bedfight) {
+        if (startupRecoveryPending) return null;
+        List<ArenaData> available = new ArrayList<>();
+        for (Map.Entry<String, List<ArenaData>> entry : instances.entrySet()) {
+            String templateId = entry.getKey();
+            ArenaData template = arenas.get(templateId);
+            if (template == null || !template.enabled() || template.bedfightEnabled() != bedfight
+                    || (bedfight && !template.bedfightReady())
+                    || deleting.contains(templateId) || copiesBusy.contains(templateId) || recovering.contains(templateId)
+                    || !hasUsableSnapshot(templateId)) continue;
+            for (ArenaData copy : entry.getValue()) {
+                if (copy.ready() && copy.operational() && copy.enabled() && copy.bedfightEnabled() == bedfight
+                        && (!bedfight || copy.bedfightReady()) && !inUse.contains(copy.instanceKey())) available.add(copy);
+            }
+        }
+        if (available.isEmpty()) return null;
+        ArenaData selected = available.get(java.util.concurrent.ThreadLocalRandom.current().nextInt(available.size()));
+        inUse.add(selected.instanceKey());
+        return selected;
+    }
+
+    public ArenaData acquireAvailableForCustomKit(String sourceKitId, String arenaId) {
+        return acquireAvailableForCustomKit(sourceKitId, arenaId, false);
+    }
+
+    /** Reserves the requested custom-kit arena copy, including BedFight when the kit flag is enabled. */
+    public ArenaData acquireAvailableForCustomKit(String sourceKitId, String arenaId, boolean bedfight) {
+        if (startupRecoveryPending || arenaId == null || arenaId.isBlank()) return null;
+        String templateId = normalize(arenaId);
+        ArenaData template = arenas.get(templateId);
+        List<ArenaData> copies = instances.get(templateId);
+        if (template == null || copies == null || !template.enabled() || template.bedfightEnabled() != bedfight
+                || (bedfight && !template.bedfightReady())
+                || deleting.contains(templateId) || copiesBusy.contains(templateId) || recovering.contains(templateId)
+                || !hasUsableSnapshot(templateId)) return null;
+        for (ArenaData arena : copies) {
+            if (!arena.ready() || !arena.operational() || !arena.enabled() || arena.bedfightEnabled() != bedfight
+                    || (bedfight && !arena.bedfightReady()) || inUse.contains(arena.instanceKey())) continue;
+            inUse.add(arena.instanceKey());
+            return arena;
+        }
+        return null;
+    }
+
+    /** Party map templates available to a custom kit, respecting party FFA/Split and BedFight flags. */
+    public List<ArenaData> getPartyMapsForCustomKit(boolean partyFfa, boolean bedfight) {
+        if (startupRecoveryPending || (partyFfa && bedfight)) return List.of();
+        List<ArenaData> result = new ArrayList<>();
+        for (Map.Entry<String, List<ArenaData>> entry : instances.entrySet()) {
+            String templateId = entry.getKey();
+            ArenaData template = arenas.get(templateId);
+            if (template == null || !template.enabled() || template.bedfightEnabled() != bedfight
+                    || (bedfight && !template.bedfightReady()) || deleting.contains(templateId)
+                    || copiesBusy.contains(templateId) || recovering.contains(templateId) || !hasUsableSnapshot(templateId)) continue;
+            boolean usable = entry.getValue().stream().anyMatch(copy -> copy.ready() && copy.operational() && copy.enabled()
+                    && copy.bedfightEnabled() == bedfight && (!bedfight || copy.bedfightReady())
+                    && partyCopySupportsCustomMode(copy, partyFfa, bedfight));
+            if (usable) result.add(template);
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    /** Reserves either a random arena or the selected arena for a custom-kit party match. */
+    public ArenaData acquireAvailableForCustomKitParty(String arenaId, boolean partyFfa, boolean bedfight) {
+        if (startupRecoveryPending || (partyFfa && bedfight)) return null;
+        List<ArenaData> available = new ArrayList<>();
+        for (Map.Entry<String, List<ArenaData>> entry : instances.entrySet()) {
+            String templateId = entry.getKey();
+            if (arenaId != null && !arenaId.isBlank() && !templateId.equalsIgnoreCase(normalize(arenaId))) continue;
+            ArenaData template = arenas.get(templateId);
+            if (template == null || !template.enabled() || template.bedfightEnabled() != bedfight
+                    || (bedfight && !template.bedfightReady()) || deleting.contains(templateId)
+                    || copiesBusy.contains(templateId) || recovering.contains(templateId) || !hasUsableSnapshot(templateId)) continue;
+            for (ArenaData copy : entry.getValue()) {
+                if (!copy.ready() || !copy.operational() || !copy.enabled() || copy.bedfightEnabled() != bedfight
+                        || (bedfight && !copy.bedfightReady()) || inUse.contains(copy.instanceKey())
+                        || !partyCopySupportsCustomMode(copy, partyFfa, bedfight)) continue;
+                available.add(copy);
+            }
+        }
+        if (available.isEmpty()) return null;
+        ArenaData selected = available.get(java.util.concurrent.ThreadLocalRandom.current().nextInt(available.size()));
+        inUse.add(selected.instanceKey());
+        return selected;
+    }
+
+    private boolean partyCopySupportsCustomMode(ArenaData arena, boolean partyFfa, boolean bedfight) {
+        if (partyFfa) return !bedfight && arena.partyFfa() && partyFfaSpawnsReady(arena);
+        return arena.spawnOne() != null && arena.spawnTwo() != null && (!bedfight || arena.bedfightReady());
+    }
+
+    /** Randomly reserves one free physical copy from all eligible maps for a direct duel. */
+    public ArenaData acquireRandomAvailableForDuel(String kitId) {
+        if (startupRecoveryPending || kitId == null) return null;
+        List<List<ArenaData>> availableMaps = new ArrayList<>();
+        for (Map.Entry<String, List<ArenaData>> entry : instances.entrySet()) {
+            String templateId = entry.getKey();
+            ArenaData template = arenas.get(templateId);
+            if (template == null || !template.enabled() || template.bedfightEnabled()
+                    || !template.supportsKit(kitId) || deleting.contains(templateId)
+                    || copiesBusy.contains(templateId) || recovering.contains(templateId)
+                    || !hasUsableSnapshot(templateId)) continue;
+            List<ArenaData> availableCopies = new ArrayList<>();
+            for (ArenaData copy : entry.getValue()) {
+                if (copy.ready() && copy.operational() && copy.enabled() && !copy.bedfightEnabled()
+                        && copy.supportsKit(kitId) && !inUse.contains(copy.instanceKey())) {
+                    availableCopies.add(copy);
+                }
+            }
+            if (!availableCopies.isEmpty()) availableMaps.add(availableCopies);
+        }
+        if (availableMaps.isEmpty()) return null;
+        java.util.concurrent.ThreadLocalRandom random = java.util.concurrent.ThreadLocalRandom.current();
+        List<ArenaData> selectedMapCopies = availableMaps.get(random.nextInt(availableMaps.size()));
+        ArenaData selected = selectedMapCopies.get(random.nextInt(selectedMapCopies.size()));
+        inUse.add(selected.instanceKey());
+        return selected;
+    }
+
+    /** Reserves one free physical copy from the exact selected map for a direct duel. */
+    public ArenaData acquireAvailableForDuel(String kitId, String arenaId) {
+        if (startupRecoveryPending || kitId == null || arenaId == null) return null;
+        String templateId = normalize(arenaId);
+        ArenaData template = arenas.get(templateId);
+        List<ArenaData> copies = instances.get(templateId);
+        if (template == null || copies == null || !template.enabled() || template.bedfightEnabled()
+                || !template.supportsKit(kitId) || deleting.contains(templateId)
+                || copiesBusy.contains(templateId) || recovering.contains(templateId)
+                || !hasUsableSnapshot(templateId)) return null;
+        for (ArenaData arena : copies) {
+            if (!arena.ready() || !arena.operational() || !arena.enabled() || arena.bedfightEnabled()
+                    || !arena.supportsKit(kitId) || inUse.contains(arena.instanceKey())) continue;
+            inUse.add(arena.instanceKey());
+            return arena;
+        }
+        return null;
+    }
     /** Solo queues may use configured Bedfight arenas; a reserved arena's mode is carried into Match. */
     public ArenaData acquireAvailableForQueue(String kitId) { return acquireAvailable(kitId, false, true); }
     public ArenaData acquireAvailablePartyFfa() { return acquireAvailable(null, true, false); }
@@ -1355,7 +1542,7 @@ public final class ArenaManager {
             }
             if (!hasUsableSnapshot(id)) {
                 deferredStartupRecovery.add(id);
-                plugin.getLogger().warning("Arena " + id + " has no usable snapshot at " + snapshotFile(id).getAbsolutePath() + "; recovery is deferred and its saved enable/spawn settings are preserved. If the file is genuinely missing, restore it from backup or recapture the baseline with /vsetarenaborder.");
+                plugin.getLogger().warning("Arena " + id + " has no usable snapshot at " + snapshotFile(id).getAbsolutePath() + "; recovery is deferred and its saved enable/spawn settings are preserved. If the file is genuinely missing, restore it from backup or recapture the baseline with /nx admin arenas border.");
                 continue;
             }
             deferredStartupRecovery.remove(id);
